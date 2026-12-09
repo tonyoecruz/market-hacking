@@ -1,0 +1,148 @@
+name: SCOPE3 - Export CVM Fundamentals
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope3-cvm-export
+  cancel-in-progress: false
+
+jobs:
+  export-cvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install requests
+      - name: Generate internal CVM SQL imports
+        run: |
+          python -u - <<'PY'
+          import json
+          import re
+          from collections import Counter, defaultdict
+          from datetime import date, datetime, timezone
+          from decimal import Decimal
+          from pathlib import Path
+
+          from modules.cvm_fundamentals import (
+              build_company_fundamentals,
+              build_fii_fundamentals,
+              build_ticker_candidates,
+          )
+          from modules.cvm_indicators import (
+              calculate_company_indicators,
+              calculate_fii_indicators,
+          )
+
+          def encode(value):
+              if isinstance(value, Decimal):
+                  if not value.is_finite():
+                      raise ValueError('Non-finite financial value')
+                  return format(value, 'f')
+              raise TypeError(type(value).__name__)
+
+          def literal(value):
+              return "'" + str(value).replace("'", "''") + "'"
+
+          schema_sql = '''BEGIN;
+          SET LOCAL standard_conforming_strings = on;
+          CREATE SCHEMA IF NOT EXISTS scope3_market_internal;
+          REVOKE ALL ON SCHEMA scope3_market_internal
+              FROM PUBLIC, anon, authenticated, service_role;
+          CREATE TABLE IF NOT EXISTS scope3_market_internal.cvm_fundamentals (
+              asset_type text NOT NULL CHECK (asset_type IN ('stocks','fiis')),
+              cnpj text NOT NULL CHECK (cnpj ~ '^[0-9]{14}$'),
+              fundamentals_as_of date NOT NULL,
+              document_version integer NOT NULL CHECK (document_version > 0),
+              fundamentals_source text NOT NULL CHECK (fundamentals_source IN ('CVM_ITR','CVM_DFP','CVM_FII')),
+              fetched_at timestamptz NOT NULL,
+              payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+              PRIMARY KEY (asset_type, cnpj, fundamentals_as_of, document_version)
+          );
+          ALTER TABLE scope3_market_internal.cvm_fundamentals ENABLE ROW LEVEL SECURITY;
+          REVOKE ALL ON TABLE scope3_market_internal.cvm_fundamentals
+              FROM PUBLIC, anon, authenticated, service_role;
+          '''
+
+          def export(kind, records, stamp, candidates=None):
+              if not records:
+                  raise RuntimeError('Empty CVM dataset: ' + kind)
+              values = []
+              statuses = Counter()
+              for cnpj, record in sorted(records.items()):
+                  if not re.fullmatch(r'[0-9]{14}', cnpj) or record['cnpj'] != cnpj:
+                      raise ValueError('Invalid CNPJ')
+                  reference = date.fromisoformat(record['fundamentals_as_of'])
+                  version = record['document_version']
+                  source = record['fundamentals_source']
+                  if reference > stamp.date() or not isinstance(version, int) or version < 1:
+                      raise ValueError('Invalid CVM reference/version')
+                  if source not in ({'CVM_ITR','CVM_DFP'} if kind == 'stocks' else {'CVM_FII'}):
+                      raise ValueError('Unexpected source')
+                  if kind == 'stocks':
+                      indicators = calculate_company_indicators(record)
+                      statuses[record['balance_status'] + '/' + record['net_income_status']] += 1
+                  else:
+                      indicators = calculate_fii_indicators(record)
+                      statuses[indicators['book_value_status']] += 1
+                  # Keep raw normalized records and diagnostic quality separately.
+                  # Decimal numbers are serialized as exact decimal strings.
+                  payload = {'fundamentals': record, 'indicators': indicators,
+                             'publication_allowed': False}
+                  if kind == 'stocks':
+                      payload['ticker_candidates_unverified'] = sorted(candidates.get(cnpj, []))
+                  encoded = json.dumps(payload, default=encode, ensure_ascii=True,
+                                       separators=(',', ':'), allow_nan=False)
+                  values.append('(' + ','.join(literal(x) for x in (
+                      kind, cnpj, reference.isoformat(), version, source,
+                      stamp.isoformat(), encoded)) + ')')
+
+              target = 'scope3_market_internal.cvm_fundamentals'
+              prefix = ('INSERT INTO ' + target + ' AS existing '
+                        '(asset_type,cnpj,fundamentals_as_of,document_version,'
+                        'fundamentals_source,fetched_at,payload) VALUES\n')
+              suffix = ("\nON CONFLICT (asset_type,cnpj,fundamentals_as_of,document_version) "
+                        "DO UPDATE SET fundamentals_source=EXCLUDED.fundamentals_source, "
+                        "fetched_at=EXCLUDED.fetched_at,payload=EXCLUDED.payload "
+                        "WHERE existing.fetched_at <= EXCLUDED.fetched_at;\n")
+              path = Path('cvm-import') / (kind + '.sql')
+              with path.open('w', encoding='utf-8') as file:
+                  file.write(schema_sql)
+                  for offset in range(0, len(values), 100):
+                      file.write(prefix + ',\n'.join(values[offset:offset+100]) + suffix)
+                  file.write('COMMIT;\n')
+              print('[CVM EXPORT]', kind, len(values), dict(statuses), path.stat().st_size, 'bytes')
+
+          year = datetime.now(timezone.utc).year
+          companies = build_company_fundamentals(year)
+          fiis = build_fii_fundamentals(year)
+          by_cnpj = defaultdict(list)
+          for ticker, matches in build_ticker_candidates(year).items():
+              if len(matches) == 1 and any(c.isalpha() for c in ticker):
+                  by_cnpj[next(iter(matches))].append(ticker)
+          if not any(r['balance_status'] == 'VALID' for r in companies.values()):
+              raise RuntimeError('No valid company balances')
+          if not any(calculate_fii_indicators(r)['book_value_status'] == 'VALID' for r in fiis.values()):
+              raise RuntimeError('No valid FII book values')
+          stamp = datetime.now(timezone.utc)
+          Path('cvm-import').mkdir(exist_ok=True)
+          export('stocks', companies, stamp, by_cnpj)
+          export('fiis', fiis, stamp)
+          print('[CVM EXPORT] SUCCESS; database writes=0')
+          PY
+      - name: Upload SQL imports
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope3-cvm-sql
+          path: cvm-import/*.sql
+          if-no-files-found: error
+          retention-days: 1
