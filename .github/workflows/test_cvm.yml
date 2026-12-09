@@ -1,0 +1,43 @@
+
+name: SCOPE3 - CVM Integration Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope3-cvm-test
+  cancel-in-progress: false
+
+jobs:
+  test-cvm:
+    name: Test Official CVM Data Sources
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install requests
+
+      - name: Validate Python syntax
+        run: |
+          python -m py_compile modules/cvm_extractor.py
+
+      - name: Test CVM official data sources
+        run: |
+          python -u -m modules.cvm_extractor
