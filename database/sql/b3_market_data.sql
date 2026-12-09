@@ -41,6 +41,9 @@ GROUP BY w.as_of,q.ticker,q.isin;
 CREATE OR REPLACE VIEW scope3_market_internal.b3_latest_prices
 WITH(security_invoker=true) AS
 SELECT DISTINCT ON (ticker,isin) q.*,s.source,s.imported_at,
+ (SELECT max(trading_date) FROM scope3_market_internal.b3_history_sessions) AS latest_loaded_session,
+ ((CURRENT_TIMESTAMP AT TIME ZONE 'America/Sao_Paulo')::date-q.trading_date) AS calendar_days_since_quote,
+ (q.trading_date=(SELECT max(trading_date) FROM scope3_market_internal.b3_history_sessions)) AS matches_latest_loaded_session,
  false AS corporate_actions_adjusted,false AS publication_allowed
 FROM scope3_market_internal.b3_history_quotes q
 JOIN scope3_market_internal.b3_history_sessions s USING(trading_date)
