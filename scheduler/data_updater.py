@@ -284,6 +284,21 @@ def _update_all_data_locked():
     except Exception as exc:
         logger.error("[B3 INTERNAL] failed: %s",type(exc).__name__)
         results['b3_internal'] = "ERROR: authorized file intake failed"
+    try:
+        from modules.dividend_yield_engine import refresh_if_configured
+        results['dividend_internal'] = refresh_if_configured(
+            db, enabled=os.getenv("DIVIDEND_FILE_INTAKE_ENABLED","false").strip().lower()=="true",
+            manifest_path=os.getenv("DIVIDEND_AUTHORIZED_MANIFEST_PATH"))
+    except Exception as exc:
+        logger.error("[DIVIDEND INTERNAL] failed: %s",type(exc).__name__)
+        results['dividend_internal'] = "ERROR: authorized dividend intake failed"
+    try:
+        from modules.cvm_fii_yield_history import refresh_if_due
+        results['cvm_fii_yield_history'] = refresh_if_due(
+            db, enabled=os.getenv("CVM_FII_YIELD_HISTORY_ENABLED","false").strip().lower()=="true")
+    except Exception as exc:
+        logger.error("[CVM FII YIELD HISTORY] failed: %s",type(exc).__name__)
+        results['cvm_fii_yield_history'] = "ERROR: monthly yield history failed"
     jobs = [('stocks_br','stocks','BR',update_stocks_br),
             ('stocks_us','stocks','US',update_stocks_us),
             ('fiis','fiis','BR',update_fiis),
