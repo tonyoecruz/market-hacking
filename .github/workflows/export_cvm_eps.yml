@@ -1,0 +1,210 @@
+
+name: SCOPE3 - Export CVM Earnings Per Share
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope3-cvm-eps
+  cancel-in-progress: false
+
+jobs:
+  export-eps:
+    name: Export Official Earnings Per Share
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install requests
+
+      - name: Export CVM earnings per share
+        run: |
+          python -u - <<'PY'
+          import csv
+          import json
+          import logging
+
+          from pathlib import Path
+          from collections import Counter
+          from datetime import datetime, timezone
+
+          from modules.cvm_extractor import (
+              open_archive,
+              read_csv_rows
+          )
+
+          logging.basicConfig(
+              level=logging.INFO,
+              format="%(levelname)s:%(message)s"
+          )
+
+          year = datetime.now(timezone.utc).year
+
+          output = Path("cvm_eps_export")
+          output.mkdir(exist_ok=True)
+
+          sources = [
+              ("itr", year),
+              ("itr", year - 1),
+              ("dfp", year - 1)
+          ]
+
+          required = {
+              "CNPJ_CIA",
+              "DT_REFER",
+              "VERSAO",
+              "DENOM_CIA",
+              "CD_CONTA",
+              "DS_CONTA",
+              "VL_CONTA",
+              "MOEDA",
+              "ESCALA_MOEDA",
+              "DT_INI_EXERC",
+              "DT_FIM_EXERC",
+              "ORDEM_EXERC"
+          }
+
+          summary = {}
+
+          for source, reference_year in sources:
+
+              filename = (
+                  f"{source}_eps_{reference_year}.csv"
+              )
+
+              with open_archive(
+                  source, reference_year
+              ) as archive:
+
+                  members = [
+                      member
+                      for member in archive.namelist()
+                      if "_dre_con_" in member.lower()
+                      and member.lower().endswith(".csv")
+                  ]
+
+                  if len(members) != 1:
+                      raise RuntimeError(
+                          f"Unexpected DRE files: {members}"
+                      )
+
+                  records = []
+
+                  for row in read_csv_rows(
+                      archive, members[0]
+                  ):
+
+                      if required - set(row):
+                          raise RuntimeError(
+                              "Missing required DRE fields"
+                          )
+
+                      code = str(
+                          row.get("CD_CONTA") or ""
+                      ).strip()
+
+                      if not (
+                          code == "3.99"
+                          or code.startswith("3.99.")
+                      ):
+                          continue
+
+                      # Preserve the original value.
+                      # Do not apply monetary scale.
+                      # Do not combine share classes.
+                      records.append(row)
+
+              if not records:
+                  raise RuntimeError(
+                      f"No EPS data: {source}/{reference_year}"
+                  )
+
+              with (output / filename).open(
+                  "w",
+                  encoding="utf-8",
+                  newline=""
+              ) as file:
+
+                  writer = csv.DictWriter(
+                      file,
+                      fieldnames=list(records[0].keys())
+                  )
+
+                  writer.writeheader()
+                  writer.writerows(records)
+
+              companies = {
+                  row["CNPJ_CIA"]
+                  for row in records
+                  if row.get("CNPJ_CIA")
+              }
+
+              codes = Counter(
+                  row["CD_CONTA"] for row in records
+              )
+
+              scales = Counter(
+                  row["ESCALA_MOEDA"] for row in records
+              )
+
+              references = Counter(
+                  row["DT_REFER"] for row in records
+              )
+
+              summary[filename] = {
+                  "records": len(records),
+                  "companies": len(companies),
+                  "account_codes": dict(codes),
+                  "monetary_scales": dict(scales),
+                  "reference_dates": dict(references)
+              }
+
+              print(
+                  "[CVM EPS]",
+                  filename,
+                  json.dumps(
+                      summary[filename],
+                      ensure_ascii=False,
+                      indent=2
+                  )
+              )
+
+          summary["exported_at"] = datetime.now(
+              timezone.utc
+          ).isoformat()
+
+          summary["database_writes"] = 0
+
+          (output / "summary.json").write_text(
+              json.dumps(
+                  summary,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("[CVM EPS EXPORT] SUCCESS")
+          PY
+
+      - name: Upload EPS dataset
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope3-cvm-eps
+          path: cvm_eps_export/
+          retention-days: 1
+          if-no-files-found: error
