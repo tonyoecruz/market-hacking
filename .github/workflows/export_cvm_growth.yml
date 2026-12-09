@@ -1,0 +1,245 @@
+
+name: SCOPE3 - Export CVM Growth History
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope3-cvm-growth
+  cancel-in-progress: false
+
+jobs:
+  export-growth:
+    name: Export Official Financial Growth History
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install requests
+
+      - name: Export CVM growth history
+        run: |
+          python -u - <<'PY'
+          import csv
+          import json
+          import logging
+          import unicodedata
+
+          from pathlib import Path
+          from datetime import datetime, timezone
+          from collections import Counter
+
+          from modules.cvm_extractor import (
+              open_archive,
+              read_csv_rows
+          )
+
+          logging.basicConfig(
+              level=logging.INFO,
+              format="%(levelname)s:%(message)s"
+          )
+
+          def normalize(value):
+              return "".join(
+                  char for char in unicodedata.normalize(
+                      "NFKD",
+                      str(value or "").strip().upper()
+                  )
+                  if not unicodedata.combining(char)
+              )
+
+          year = datetime.now(timezone.utc).year
+
+          output = Path("cvm_growth_export")
+          output.mkdir(exist_ok=True)
+
+          sources = [
+              ("dfp", y)
+              for y in range(year - 6, year)
+          ]
+
+          sources += [
+              ("itr", year - 5),
+              ("itr", year)
+          ]
+
+          required = {
+              "CNPJ_CIA",
+              "DT_REFER",
+              "VERSAO",
+              "DENOM_CIA",
+              "CD_CONTA",
+              "DS_CONTA",
+              "VL_CONTA",
+              "MOEDA",
+              "ESCALA_MOEDA",
+              "ORDEM_EXERC",
+              "DT_INI_EXERC",
+              "DT_FIM_EXERC"
+          }
+
+          summary = {}
+          total_records = 0
+
+          for source, reference_year in sources:
+
+              filename = (
+                  f"{source}_growth_"
+                  f"{reference_year}.csv"
+              )
+
+              records = []
+              companies = set()
+              references = Counter()
+              codes = Counter()
+
+              with open_archive(
+                  source,
+                  reference_year
+              ) as archive:
+
+                  members = [
+                      member
+                      for member in archive.namelist()
+                      if "_dre_con_" in member.lower()
+                      and member.lower().endswith(".csv")
+                  ]
+
+                  if len(members) != 1:
+                      raise RuntimeError(
+                          f"Unexpected DRE: {members}"
+                      )
+
+                  for row in read_csv_rows(
+                      archive,
+                      members[0]
+                  ):
+
+                      missing = required - set(row)
+
+                      if missing:
+                          raise RuntimeError(
+                              f"Missing fields: {missing}"
+                          )
+
+                      code = str(
+                          row.get("CD_CONTA") or ""
+                      ).strip()
+
+                      description = normalize(
+                          row.get("DS_CONTA")
+                      )
+
+                      if not code.startswith("3."):
+                          continue
+
+                      if code.startswith("3.99"):
+                          continue
+
+                      # Preserve primary income statement
+                      # accounts and profit attribution.
+                      selected = (
+                          code.count(".") == 1
+                          or "CONTROLADOR" in description
+                      )
+
+                      if not selected:
+                          continue
+
+                      # Preserve original values,
+                      # periods, versions and scales.
+
+                      records.append(row)
+
+                      if row.get("CNPJ_CIA"):
+                          companies.add(row["CNPJ_CIA"])
+
+                      references[row["DT_REFER"]] += 1
+                      codes[code] += 1
+
+              if not records:
+                  raise RuntimeError(
+                      f"Empty dataset: {filename}"
+                  )
+
+              destination = output / filename
+
+              with destination.open(
+                  "w",
+                  encoding="utf-8",
+                  newline=""
+              ) as file:
+
+                  writer = csv.DictWriter(
+                      file,
+                      fieldnames=list(records[0].keys())
+                  )
+
+                  writer.writeheader()
+                  writer.writerows(records)
+
+              total_records += len(records)
+
+              summary[filename] = {
+                  "source": source,
+                  "year": reference_year,
+                  "records": len(records),
+                  "companies": len(companies),
+                  "reference_dates": dict(references),
+                  "account_codes": dict(codes),
+                  "bytes": destination.stat().st_size
+              }
+
+              print(
+                  "[CVM GROWTH]",
+                  json.dumps(
+                      summary[filename],
+                      ensure_ascii=False
+                  )
+              )
+
+          summary["total_records"] = total_records
+          summary["database_writes"] = 0
+          summary["publication_allowed"] = False
+
+          summary["exported_at"] = datetime.now(
+              timezone.utc
+          ).isoformat()
+
+          (output / "summary.json").write_text(
+              json.dumps(
+                  summary,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print(
+              "[CVM GROWTH EXPORT] SUCCESS",
+              f"records={total_records}"
+          )
+          PY
+
+      - name: Upload growth datasets
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope3-cvm-growth
+          path: cvm_growth_export/
+          retention-days: 1
+          compression-level: 6
+          if-no-files-found: error
