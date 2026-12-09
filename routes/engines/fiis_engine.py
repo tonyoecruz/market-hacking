@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 def _safe(df: pd.DataFrame, col: str) -> pd.Series:
     """Return numeric series or NaN series if column missing."""
     if col in df.columns:
-        return pd.to_numeric(df[col], errors='coerce')
+        return pd.to_numeric(df[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
     return pd.Series([float('nan')] * len(df), index=df.index)
 
 
@@ -356,9 +356,21 @@ def apply_fiis_strategy(
         return df_universe.head(100), {}, [f"Modelo '{strategy}' não encontrado."]
 
     df = df_universe.copy()
+    valid = pd.Series(True, index=df.index)
+    for col in ('price', 'dy', 'pvp', 'liquidezmediadiaria'):
+        values = _safe(df, col)
+        valid &= values.notna() & np.isfinite(values) & (values > 0)
+    excluded = int((~valid).sum())
+    df = df.loc[valid].copy()
+    quality_notes = []
+    if excluded:
+        quality_notes.append(f"{excluded} FIIs excluídos por dados essenciais ausentes ou inválidos.")
+    if df.empty:
+        return df, {}, quality_notes + ["Nenhum FII com dados essenciais válidos."]
 
     try:
         df_ranked, score_col, caveats = model_fn(df)
+        caveats = quality_notes + caveats
     except Exception as e:
         logger.error(f"[fiis_engine] error in model '{strategy}': {e}", exc_info=True)
         return df_universe.head(0), {}, [f"Erro ao executar modelo: {str(e)}"]
