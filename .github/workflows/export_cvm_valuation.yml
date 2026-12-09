@@ -1,0 +1,213 @@
+
+name: SCOPE3 - Export CVM Valuation Data
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope3-cvm-valuation
+  cancel-in-progress: false
+
+jobs:
+  export-valuation:
+    name: Export Official Valuation Data
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install requests
+
+      - name: Export CVM valuation datasets
+        run: |
+          python -u - <<'PY'
+          import json
+          import shutil
+          import logging
+
+          from pathlib import Path, PurePosixPath
+          from datetime import datetime, timezone
+
+          from modules.cvm_extractor import (
+              open_archive,
+              read_csv_rows
+          )
+
+          logging.basicConfig(
+              level=logging.INFO,
+              format="%(levelname)s:%(message)s"
+          )
+
+          year = datetime.now(timezone.utc).year
+
+          output = Path("cvm_valuation_export")
+          output.mkdir(exist_ok=True)
+
+          sources = [
+              ("itr", year),
+              ("itr", year - 1),
+              ("dfp", year - 1)
+          ]
+
+          statements = ("BPA", "BPP", "DRE")
+
+          required = {
+              "CNPJ_CIA",
+              "DT_REFER",
+              "VERSAO",
+              "DENOM_CIA",
+              "CD_CONTA",
+              "DS_CONTA",
+              "VL_CONTA",
+              "MOEDA",
+              "ESCALA_MOEDA",
+              "ORDEM_EXERC",
+              "DT_FIM_EXERC"
+          }
+
+          summary = {}
+          total_records = 0
+
+          for source, reference_year in sources:
+
+              with open_archive(
+                  source,
+                  reference_year
+              ) as archive:
+
+                  for statement in statements:
+
+                      marker = (
+                          f"_{statement.lower()}_con_"
+                      )
+
+                      members = [
+                          member
+                          for member in archive.namelist()
+                          if marker in member.lower()
+                          and member.lower().endswith(".csv")
+                      ]
+
+                      if len(members) != 1:
+                          raise RuntimeError(
+                              f"Unexpected files: "
+                              f"{source}/{statement}"
+                          )
+
+                      member = members[0]
+
+                      filename = PurePosixPath(
+                          member
+                      ).name
+
+                      records = 0
+                      companies = set()
+                      references = set()
+                      account_codes = set()
+
+                      for row in read_csv_rows(
+                          archive, member
+                      ):
+
+                          if required - set(row):
+                              raise RuntimeError(
+                                  f"Missing fields: {filename}"
+                              )
+
+                          records += 1
+
+                          if row.get("CNPJ_CIA"):
+                              companies.add(row["CNPJ_CIA"])
+
+                          if row.get("DT_REFER"):
+                              references.add(row["DT_REFER"])
+
+                          if row.get("CD_CONTA"):
+                              account_codes.add(row["CD_CONTA"])
+
+                      if records == 0:
+                          raise RuntimeError(
+                              f"Empty file: {filename}"
+                          )
+
+                      # Preserve original CVM data.
+                      # No monetary normalization here.
+                      # No removal of accounting accounts.
+
+                      destination = output / filename
+
+                      with archive.open(member) as original:
+                          with destination.open("wb") as target:
+                              shutil.copyfileobj(
+                                  original,
+                                  target
+                              )
+
+                      total_records += records
+
+                      summary[filename] = {
+                          "source": source,
+                          "year": reference_year,
+                          "statement": statement,
+                          "records": records,
+                          "companies": len(companies),
+                          "account_codes": len(account_codes),
+                          "reference_dates": sorted(references),
+                          "bytes": destination.stat().st_size
+                      }
+
+                      print(
+                          "[CVM VALUATION]",
+                          json.dumps(
+                              summary[filename],
+                              ensure_ascii=False
+                          )
+                      )
+
+          summary["total_records"] = total_records
+
+          summary["exported_at"] = datetime.now(
+              timezone.utc
+          ).isoformat()
+
+          summary["database_writes"] = 0
+
+          summary["publication_allowed"] = False
+
+          (output / "summary.json").write_text(
+              json.dumps(
+                  summary,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print(
+              "[CVM VALUATION EXPORT] SUCCESS",
+              f"records={total_records}"
+          )
+          PY
+
+      - name: Upload valuation datasets
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope3-cvm-valuation
+          path: cvm_valuation_export/
+          retention-days: 1
+          compression-level: 6
+          if-no-files-found: error
