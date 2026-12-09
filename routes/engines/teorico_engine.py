@@ -42,7 +42,7 @@ def _col(df: pd.DataFrame, name: str) -> bool:
 def _safe(df: pd.DataFrame, col: str) -> pd.Series:
     """Return numeric series or NaN series if column missing."""
     if col in df.columns:
-        return pd.to_numeric(df[col], errors='coerce')
+        return pd.to_numeric(df[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
     return pd.Series([float('nan')] * len(df), index=df.index)
 
 
@@ -63,8 +63,9 @@ def _model_graham(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
 
     lpa = _safe(df, 'lpa')
     vpa = _safe(df, 'vpa')
-    graham_term = 22.5 * lpa * vpa
-    df['_vi'] = graham_term.apply(lambda x: math.sqrt(x) if x > 0 else float('nan'))
+    valid = (lpa > 0) & (vpa > 0) & np.isfinite(lpa) & np.isfinite(vpa)
+    graham_term = (22.5 * lpa * vpa).where(valid)
+    df['_vi'] = np.sqrt(graham_term.where(np.isfinite(graham_term)))
     df['_upside'] = (df['_vi'] / df['price'] - 1).where(df['price'] > 0)
     df = df.dropna(subset=['_vi', '_upside'])
     df = df.sort_values('_upside', ascending=False)
