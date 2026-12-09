@@ -71,6 +71,32 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(s["session_sha256"],t["session_sha256"])
         self.assertNotEqual(s["file_sha256"],t["file_sha256"])
 
+class ManifestTests(unittest.TestCase):
+    def test_disabled_no_database_access(self):
+        from unittest.mock import MagicMock
+        from modules.b3_market_data import refresh_if_configured
+        db=MagicMock()
+        self.assertTrue(refresh_if_configured(db,False).startswith("SKIPPED"))
+        self.assertEqual(db.mock_calls,[])
+    def test_manifest_integrity_and_future(self):
+        import hashlib,json
+        from unittest.mock import patch
+        from modules.b3_market_data import import_manifest,SOURCE
+        d=date(2026,12,8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);p=root/"history.txt";p.write_bytes(archive([detail(d)]))
+            m=root/"manifest.json"
+            manifest={"source":SOURCE,"files":[{"filename":p.name,"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"sessions":[d.isoformat()]}]}
+            m.write_text(json.dumps(manifest))
+            with patch("modules.b3_market_data.persist_sessions",return_value=1) as save:
+                result=import_manifest(None,m,date(2026,12,9))
+                self.assertEqual(result["quotes_written"],1)
+                with self.assertRaises(ValueError): import_manifest(None,m,d)
+                manifest["files"][0]["sha256"]="0"*64
+                m.write_text(json.dumps(manifest))
+                with self.assertRaises(ValueError): import_manifest(None,m,date(2026,12,9))
+                self.assertEqual(save.call_count,1)
+
 class PersistenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
