@@ -170,3 +170,55 @@ def register_window(engine, sessions):
         if existing is not None and existing!=dates:
             raise ValueError("calendar revision requires review")
         conn.execute(text("INSERT INTO scope3_market_internal.b3_liquidity_windows(as_of,session_dates) VALUES (:d,:dates) ON CONFLICT DO NOTHING"),{"d":dates[-1],"dates":dates})
+
+def import_manifest(engine, manifest_path, as_of=None):
+    """Consume a trusted local delivery manifest; does not fetch the public website."""
+    from zoneinfo import ZoneInfo
+    manifest_path=Path(manifest_path).resolve()
+    if manifest_path.stat().st_size>65536:
+        raise ValueError("manifest too large")
+    manifest=json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("source")!=SOURCE:
+        raise ValueError("authorized source required")
+    today=as_of or datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    files=manifest["files"]
+    if not isinstance(files,list) or not 1<=len(files)<=31:
+        raise ValueError("invalid manifest files")
+    sessions=[]
+    for entry in files:
+        name=entry["filename"]
+        if not isinstance(name,str) or Path(name).name!=name:
+            raise ValueError("invalid filename")
+        path=(manifest_path.parent/name).resolve()
+        if path.parent!=manifest_path.parent or path.stat().st_size>MAX_BYTES:
+            raise ValueError("invalid delivery path or size")
+        dates=[date.fromisoformat(d) for d in entry["sessions"]]
+        if len(dates)!=len(set(dates)) or any(d>=today for d in dates):
+            raise ValueError("only completed prior-day sessions accepted")
+        parsed=parse_file(path,dates)
+        if any(s["file_sha256"]!=entry["sha256"] for s in parsed):
+            raise ValueError("file checksum mismatch")
+        sessions.extend(parsed)
+        if len(sessions)>MAX_SESSIONS:
+            raise ValueError("batch exceeds session limit")
+    if len({s["trading_date"] for s in sessions})!=len(sessions):
+        raise ValueError("overlapping manifest sessions")
+    window=manifest.get("liquidity_window")
+    if window is not None:
+        dates=[date.fromisoformat(d) for d in window]
+        if len(dates)!=21 or len(set(dates))!=21 or any(d>=today for d in dates):
+            raise ValueError("invalid confirmed liquidity calendar")
+    written=persist_sessions(engine,sessions)
+    if window is not None:
+        register_window(engine,dates)
+    return {"sessions":len(sessions),"quotes_written":written,
+            "latest_reference":max(s["trading_date"] for s in sessions),
+            "window_registered":window is not None,"publication_allowed":False}
+
+def refresh_if_configured(db, enabled=False, manifest_path=None):
+    if not enabled:
+        return "SKIPPED: B3 authorized file intake disabled"
+    if not manifest_path:
+        raise ValueError("authorized delivery manifest not configured")
+    result=import_manifest(db.engine,manifest_path)
+    return "SUCCESS: "+json.dumps(result,sort_keys=True)
