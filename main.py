@@ -1,3 +1,4 @@
+
 """
 SCOPE3 - FastAPI Main Application
 Modern financial analysis platform with modular architecture
@@ -72,11 +73,11 @@ from routes import flipping
 app.include_router(flipping.router, prefix="/flipping", tags=["House Flipping"])
 
 
-
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 executor = ThreadPoolExecutor(max_workers=2)
+
 
 def run_background_startup():
     """Heavy synchronous startup tasks (DB and Scheduler)"""
@@ -84,7 +85,7 @@ def run_background_startup():
         logger.info("📊 Initializing database in background...")
         init_database()
         logger.info("✅ Database initialized successfully")
-        
+
         # Get and log database stats
         stats = db_manager.get_stats()
         logger.info(f"📈 Database Stats:")
@@ -95,20 +96,20 @@ def run_background_startup():
         logger.info(f"   - FIIs: {stats['fiis_count']}")
         logger.info(f"   - Total Updates: {stats['total_updates']}")
         logger.info(f"   - Last Update: {stats['last_update']}")
-        
+
         if stats['stocks_count'] == 0:
             logger.warning("⚠️  Database is EMPTY - No market data found!")
         else:
             logger.info("✅ Database contains market data")
-        
+
         db_manager.init_default_settings()
         db_manager.init_default_investors()
         db_manager.init_default_plan()
         logger.info("✅ Default settings and investor personas initialized")
-            
+
     except Exception as e:
         logger.error(f"❌ Database initialization error: {e}", exc_info=True)
-    
+
     # Start background scheduler
     try:
         logger.info("⏰ Starting background scheduler...")
@@ -116,7 +117,7 @@ def run_background_startup():
         logger.info("✅ Background scheduler started successfully")
     except Exception as e:
         logger.error(f"❌ Scheduler startup error: {e}", exc_info=True)
-    
+
     logger.info("="*80)
     logger.info("✅ SCOPE3 BACKGROUND TASKS READY")
     logger.info("="*80)
@@ -128,10 +129,12 @@ async def startup_event():
     logger.info("="*80)
     logger.info("🚀 SCOPE3 API IS STARTING (Port Binding)...")
     logger.info("="*80)
-    
-    # Run heavy initialization in a background thread to prevent blocking Uvicorn's port binding (Render Timeout Fix)
+
+    # Run heavy initialization in a background thread
+    # to prevent blocking Uvicorn's port binding
     loop = asyncio.get_event_loop()
     loop.run_in_executor(executor, run_background_startup)
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -145,9 +148,12 @@ async def root(request: Request):
     """
     Root endpoint - redirects to login or dashboard
     """
+
+    # FIX: Compatibility with current Starlette TemplateResponse
     return templates.TemplateResponse(
-        "auth/login.html",
-        {"request": request}
+        request=request,
+        name="auth/login.html",
+        context={}
     )
 
 
@@ -183,14 +189,22 @@ async def api_info():
 # ==================== UPGRADE/PLANS PAGE ====================
 from routes.auth import get_optional_user
 
+
 @app.get("/upgrade", response_class=HTMLResponse)
 async def upgrade_page(request: Request, user: dict = Depends(get_optional_user)):
-    return templates.TemplateResponse("pages/upgrade.html", {"request": request, "user": user})
+
+    # FIX: Compatibility with current Starlette TemplateResponse
+    return templates.TemplateResponse(
+        request=request,
+        name="pages/upgrade.html",
+        context={"user": user}
+    )
 
 
 # ==================== GLOBAL TTS ENDPOINT ====================
 from fastapi.responses import FileResponse
 import data_utils as _du
+
 
 @app.post("/api/tts")
 async def text_to_speech(request: Request):
@@ -215,12 +229,17 @@ async def text_to_speech(request: Request):
             if inv and inv.get('voice_id'):
                 voice_override = inv['voice_id']
 
-        filepath = _du.generate_audio(text, key_suffix=key, voice_override=voice_override)
-        
+        filepath = _du.generate_audio(
+            text,
+            key_suffix=key,
+            voice_override=voice_override
+        )
+
         if filepath and not str(filepath).startswith("ERROR") and os.path.exists(filepath):
             return FileResponse(filepath, media_type="audio/mpeg")
         else:
             return {"status": "error", "message": "Falha ao gerar áudio"}
+
     except Exception as e:
         logger.error(f"TTS error: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
@@ -254,9 +273,12 @@ async def validate_promo(request: Request):
         data = await request.json()
         code = data.get("code", "")
         promo = db_manager.validate_promo_code(code)
+
         if promo:
             return {"status": "success", "promo": promo}
+
         return {"status": "error", "message": "Codigo invalido ou expirado"}
+
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
