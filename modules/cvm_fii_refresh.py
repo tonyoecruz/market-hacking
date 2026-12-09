@@ -105,6 +105,53 @@ def collect(year, as_of=None):
                   "latest_reference":max(r["reference_date"] for r in rows),**counts,
                   "publication_allowed":False}
 
+def persist_snapshots(engine, rows, summary):
+    """Atomic private upsert. Same revision conflicts fail closed."""
+    from sqlalchemy import text
+    if engine.dialect.name != "postgresql" or not rows:
+        raise ValueError("PostgreSQL and nonempty validated snapshot required")
+    if summary["records"] != len(rows) or summary["publication_allowed"] is not False:
+        raise ValueError("invalid collection summary")
+    if len({r["cnpj"] for r in rows}) != len(rows):
+        raise ValueError("duplicate snapshot identity")
+    source_url = get_source_url("fii", summary["year"])
+    if summary["source"] != source_url:
+        raise ValueError("unexpected source")
+    existing_sql = text("""
+        SELECT reference_date, document_version, payload
+        FROM scope3_market_internal.cvm_fii_latest
+        WHERE cnpj=:cnpj FOR UPDATE
+    """)
+    insert_sql = text("""
+        INSERT INTO scope3_market_internal.cvm_fii_latest AS old
+        (cnpj, reference_date, document_version, delivery_date, source_url, payload, book_value_status)
+        VALUES (:cnpj,:ref,:version,:delivery,:source,CAST(:payload AS jsonb),:status)
+        ON CONFLICT (cnpj) DO UPDATE SET
+            reference_date=EXCLUDED.reference_date, document_version=EXCLUDED.document_version,
+            delivery_date=EXCLUDED.delivery_date, fetched_at=now(), source_url=EXCLUDED.source_url,
+            payload=EXCLUDED.payload, book_value_status=EXCLUDED.book_value_status
+        WHERE (EXCLUDED.reference_date,EXCLUDED.document_version) >
+              (old.reference_date,old.document_version)
+    """)
+    count = 0
+    with engine.begin() as conn:
+        # Serialize writers including records that do not exist yet.
+        conn.execute(text("SELECT pg_advisory_xact_lock(731029452)"))
+        for row in rows:
+            if row.get("publication_allowed") is not False:
+                raise ValueError("publication must remain blocked")
+            ref = date.fromisoformat(row["reference_date"])
+            version = row["document_version"]
+            existing = conn.execute(existing_sql, {"cnpj":row["cnpj"]}).mappings().first()
+            if existing and (existing["reference_date"],existing["document_version"]) == (ref,version):
+                if existing["payload"] != row:
+                    raise ValueError("changed payload for same CVM revision")
+                continue
+            count += conn.execute(insert_sql, {"cnpj":row["cnpj"],"ref":ref,"version":version,
+                       "delivery":date.fromisoformat(row["delivery_date"]),"source":source_url,
+                       "payload":json.dumps(row, ensure_ascii=False),"status":row["book_value_status"]}).rowcount
+    return count
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _, summary = collect(datetime.now(timezone.utc).year)
