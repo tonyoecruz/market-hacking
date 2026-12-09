@@ -37,6 +37,7 @@ jobs:
         run: |
           python -m py_compile modules/cvm_extractor.py
           python -m py_compile modules/cvm_fundamentals.py
+          python -m py_compile modules/cvm_indicators.py
 
       - name: Test CVM official data sources
         run: |
@@ -45,3 +46,7 @@ jobs:
       - name: Test CVM Fundamental Engine
         run: |
           python -u -m modules.cvm_fundamentals
+
+      - name: Test CVM Financial Indicators Engine
+        run: |
+          python -u -m modules.cvm_indicators
