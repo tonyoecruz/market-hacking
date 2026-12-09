@@ -8,7 +8,8 @@ Algorithm:
   0. Exclude rows with missing/nonfinite active criteria or nonpositive reciprocal inputs.
   1. For each criterion, transform the raw value:
      - "Maior" (higher is better): use raw value; NaN/null → 0
-     - "Menor" (lower is better): use 1/value; NaN/null/zero/negative → 0
+     - "Menor" (lower is better): use 1/value for positive multiples;
+       use -value for signed drawdown and net debt/equity.
   2. Rank ALL stocks DESC (method='min') on the transformed value
      → rank 1 = best (highest transformed value)
   3. Apply tie-breaker: rankFinal = rankBase + (rankBase / 10000.0)
@@ -27,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 LIQ_COL = "liquidezmediadiaria"
 DEFAULT_MIN_LIQ = 500_000
+# Signed metrics: negative drawdown and net cash are meaningful, not missing.
+SIGNED_LOWER_METRICS = {"queda_maximo", "div_pat"}
 
 # (column_name, lower_is_better, weight)
 Criterion = Tuple[str, bool, int]
@@ -230,7 +233,8 @@ def _compute(
         out[raw_col] = pd.to_numeric(out[col], errors="coerce")
 
         # Transform
-        vals = _transform(out[col], lower)
+        vals = (-out[raw_col] if lower and col in SIGNED_LOWER_METRICS
+                else _transform(out[col], lower))
         norm_col = f"_norm_{col}"
         out[norm_col] = vals
 
@@ -382,7 +386,7 @@ def apply_spreadsheet_mode(
             continue
         values = pd.to_numeric(df_universe[col], errors="coerce")
         valid &= values.notna() & np.isfinite(values)
-        if lower:
+        if lower and col not in SIGNED_LOWER_METRICS:
             valid &= values > 0
     removed = int((~valid).sum())
     df_universe = df_universe.loc[valid].copy()
