@@ -37,7 +37,7 @@ def _build_fii_universe() -> pd.DataFrame | None:
     numeric_cols = ['liquidezmediadiaria', 'dy', 'price', 'pvp']
     for col in numeric_cols:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+            df[col] = pd.to_numeric(df[col], errors='coerce')
 
     # Filter: price > 0
     df = df[df['price'].fillna(0) > 0].copy()
@@ -138,7 +138,7 @@ async def get_fiis_data(min_dy: float = 0.0, min_liq: float = 0, max_pvp: float 
         numeric_cols = ['liquidezmediadiaria', 'dy', 'price', 'pvp']
         for col in numeric_cols:
             if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+                df[col] = pd.to_numeric(df[col], errors='coerce')
 
         if min_liq > 0:
             df_filtered = df[df['liquidezmediadiaria'].fillna(0) >= min_liq].copy()
@@ -147,7 +147,7 @@ async def get_fiis_data(min_dy: float = 0.0, min_liq: float = 0, max_pvp: float 
 
         # P/VP filter
         if max_pvp < 999:
-            df_filtered = df_filtered[df_filtered['pvp'] <= max_pvp]
+            df_filtered = df_filtered[(df_filtered['pvp'] > 0) & (df_filtered['pvp'] <= max_pvp)]
 
         # Risk filter: remove FIIs with very low liquidity
         if filter_risky:
