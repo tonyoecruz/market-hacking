@@ -89,5 +89,41 @@ class StockRefreshTests(unittest.TestCase):
         self.assertIsNone(monetary_value({"MOEDA":"USD","ESCALA_MOEDA":"MIL","VL_CONTA":"1"}))
         self.assertIsNone(monetary_value({"MOEDA":"REAL","ESCALA_MOEDA":"UNKNOWN","VL_CONTA":"1"}))
 
+class StockSchedulerTests(unittest.TestCase):
+    def fake_db(self):
+        from unittest.mock import MagicMock
+        db = MagicMock()
+        db.engine.dialect.name = "postgresql"
+        settings = {}
+        db.get_setting.side_effect = settings.get
+        db.set_setting.side_effect = lambda k,v,*args: settings.__setitem__(k,v)
+        return db,settings
+
+    def test_disabled_no_database_access(self):
+        from modules.cvm_stock_refresh import refresh_if_due
+        db,_ = self.fake_db()
+        self.assertTrue(refresh_if_due(db,False).startswith("SKIPPED"))
+        db.get_setting.assert_not_called()
+
+    def test_weekly_success_and_daily_retry(self):
+        from unittest.mock import patch
+        from datetime import datetime, timezone
+        from modules.cvm_stock_refresh import refresh_if_due
+        db,settings=self.fake_db()
+        now=datetime(2026,12,9,tzinfo=timezone.utc)
+        tomorrow=datetime(2026,12,10,tzinfo=timezone.utc)
+        with patch("modules.cvm_stock_refresh.collect",side_effect=RuntimeError("offline")) as fetch:
+            with self.assertRaises(RuntimeError):
+                refresh_if_due(db,True,now)
+            self.assertTrue(refresh_if_due(db,True,now).startswith("SKIPPED"))
+            self.assertEqual(fetch.call_count,1)
+            self.assertNotIn("cvm_stock_internal_last_success_utc",settings)
+        with patch("modules.cvm_stock_refresh.collect",return_value=([{}],{"balance_quality":{},"income_quality":{}})) as fetch, patch("modules.cvm_stock_refresh.persist_snapshots",return_value=1):
+            self.assertTrue(refresh_if_due(db,True,tomorrow).startswith("SUCCESS"))
+            self.assertEqual(settings["cvm_stock_internal_last_success_utc"],"2026-12-10")
+            self.assertTrue(refresh_if_due(db,True,datetime(2026,12,16,tzinfo=timezone.utc)).startswith("SKIPPED"))
+            self.assertTrue(refresh_if_due(db,True,datetime(2026,12,17,tzinfo=timezone.utc)).startswith("SUCCESS"))
+            self.assertEqual(fetch.call_count,2)
+
 if __name__ == "__main__":
     unittest.main()
