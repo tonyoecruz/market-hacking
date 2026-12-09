@@ -7,7 +7,8 @@ import logging
 from sqlalchemy import create_engine, and_, text
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.exc import IntegrityError
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import math
 from typing import List, Optional, Dict
 import pandas as pd
 import numpy as np
@@ -22,7 +23,9 @@ DATABASE_URL = os.getenv('DATABASE_URL', 'sqlite:///./market_data.db')
 
 # CORREÇÃO: Forçar driver postgresql para compatibilidade com SQLAlchemy
 if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 # Logging database connection
 if 'sqlite' in DATABASE_URL:
@@ -131,6 +134,80 @@ class DatabaseManager:
         self.engine = engine
         self.SessionLocal = SessionLocal
     
+    # ==================== VERIFIED QUOTES ====================
+
+    def save_verified_quotes(self, df: pd.DataFrame, asset_type: str, market: str) -> int:
+        """Update only existing assets, using verified provider quote timestamps.
+
+        No network calls, no inserts, no replacement of fundamental inputs.
+        Quotes without timestamps, out-of-order quotes and invalid prices are skipped.
+        Activate only after ranking consumers enforce data freshness.
+        """
+        models = {'stocks': StockDB, 'etfs': ETFDB, 'fiis': FIIDB}
+        if asset_type not in models or market not in ('BR', 'US'):
+            raise ValueError('Invalid asset type or market')
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError('Expected a DataFrame')
+        model = models[asset_type]
+        now = datetime.now(timezone.utc)
+        db = self.SessionLocal()
+        count = 0
+        try:
+            for row in df.to_dict('records'):
+                ticker = row.get('ticker')
+                source = row.get('price_source')
+                if not isinstance(ticker, str) or not ticker.strip() or len(ticker.strip()) > 20:
+                    continue
+                if row.get('market') != market or source != 'BRAPI_QUOTE' or market != 'BR':
+                    continue
+                if row.get('currency') != 'BRL':
+                    continue
+                if not isinstance(row.get('price_timestamp_verified'), (bool, np.bool_)) or not row['price_timestamp_verified']:
+                    continue
+                try:
+                    price = float(row['price'])
+                    as_of = pd.Timestamp(row['price_as_of'])
+                    fetched = pd.Timestamp(row['price_fetched_at'])
+                    if pd.isna(as_of) or pd.isna(fetched) or as_of.tzinfo is None or fetched.tzinfo is None:
+                        continue
+                    as_of = as_of.tz_convert('UTC').to_pydatetime()
+                    fetched = fetched.tz_convert('UTC').to_pydatetime()
+                except (TypeError, ValueError, KeyError, OverflowError):
+                    continue
+                if not math.isfinite(price) or price <= 0 or not as_of <= fetched <= now:
+                    continue
+                values = {
+                    'price': price,
+                    'price_as_of': as_of,
+                    'price_fetched_at': fetched,
+                    'price_source': source,
+                    'updated_at': datetime.now(),
+                }
+                # Price-dependent derived metrics must not be presented as recalculated.
+                # Preserve raw fundamentals (EPS, book value, ROIC, etc.).
+                if asset_type == 'stocks':
+                    values.update(ranking_calculated_at=None, valor_justo=None,
+                                  margem=None, magic_rank=None, pl=None, pvp=None,
+                                  dy=None, ev_ebit=None, ev_ebitda=None, p_ebit=None,
+                                  p_sr=None, peg_ratio=None, p_ativo=None,
+                                  p_capital_giro=None, p_ativo_circulante=None,
+                                  valor_mercado=None, queda_maximo=None)
+                elif asset_type == 'fiis':
+                    values.update(ranking_calculated_at=None, dy=None, pvp=None)
+                # No intraday volume is written into an average daily liquidity field.
+                affected = db.query(model).filter(
+                    model.ticker == ticker.strip().upper(), model.market == market,
+                    (model.price_as_of.is_(None) | (model.price_as_of < as_of))
+                ).update(values, synchronize_session=False)
+                count += affected
+            db.commit()
+            return count
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     # ==================== STOCKS ====================
     
     def save_stocks(self, df: pd.DataFrame, market: str) -> int:
@@ -182,13 +259,24 @@ class DatabaseManager:
                 if 'Margem' in stock_data: stock_data['margem'] = stock_data.pop('Margem')
                 
                 stock_data['ticker'] = ticker
+                stock_data = {k: v for k, v in stock_data.items() if v is not None or k in ('valor_justo', 'margem', 'magic_rank')}
                 stock_data['market'] = market
                 stock_data['updated_at'] = datetime.now()
+                # Legacy collectors do not provide verified reference times.
+                if 'price' in stock_data:
+                    stock_data.update(price_as_of=None, price_source=None, price_fetched_at=None)
+                stock_data.update(fundamentals_as_of=None, fundamentals_source=None,
+                                  fundamentals_fetched_at=None, ranking_calculated_at=None)
                 
                 if ticker in existing_tickers:
                     # UPDATE (Use update statement if possible, but ORM update is fine for now)
                     # For massive updates, bulk_update_mappings is better, but this loop is safer for now
-                    db.query(StockDB).filter(and_(StockDB.ticker == ticker, StockDB.market == market)).update(stock_data)
+                    affected = db.query(StockDB).filter(
+                        StockDB.ticker == ticker, StockDB.market == market,
+                        StockDB.price_as_of.is_(None)
+                    ).update(stock_data)
+                    if not affected:
+                        continue
                 else:
                     # INSERT (Collect for bulk insert)
                     new_objects.append(StockDB(**stock_data))
@@ -311,12 +399,22 @@ class DatabaseManager:
             for _, row in df.iterrows():
                 ticker = row['ticker']
                 etf_data = {k: v for k, v in row.to_dict().items() if k in valid_columns}
-                if 'market' not in etf_data: etf_data['market'] = market
+                etf_data = {k: v for k, v in etf_data.items() if v is not None or k in ('valor_justo', 'margem', 'magic_rank')}
+                etf_data['market'] = market
+                ticker = str(ticker).strip().upper()
+                etf_data['ticker'] = ticker
+                if 'price' in etf_data:
+                    etf_data.update(price_as_of=None, price_source=None, price_fetched_at=None)
                 
                 if ticker in existing_tickers:
                     # Update
                     etf_data['updated_at'] = datetime.now()
-                    db.query(ETFDB).filter(ETFDB.ticker == ticker).update(etf_data)
+                    affected = db.query(ETFDB).filter(
+                        ETFDB.ticker == ticker, ETFDB.market == market,
+                        ETFDB.price_as_of.is_(None)
+                    ).update(etf_data)
+                    if not affected:
+                        continue
                 else:
                     # Insert
                     new_objects.append(ETFDB(**etf_data))
@@ -363,7 +461,7 @@ class DatabaseManager:
 
             # Query ALL existing tickers (unique constraint is on ticker alone, not ticker+market)
             existing_tickers = set(
-                x[0] for x in db.query(FIIDB.ticker).all()
+                x[0] for x in db.query(FIIDB.ticker).filter(FIIDB.market == market).all()
             )
 
             new_objects = []
@@ -378,12 +476,22 @@ class DatabaseManager:
 
                 fii_data = {k: v for k, v in row.to_dict().items() if k in valid_columns}
                 fii_data['ticker'] = ticker
-                if 'market' not in fii_data: fii_data['market'] = market
+                fii_data = {k: v for k, v in fii_data.items() if v is not None or k in ('valor_justo', 'margem', 'magic_rank')}
+                fii_data['market'] = market
+                if 'price' in fii_data:
+                    fii_data.update(price_as_of=None, price_source=None, price_fetched_at=None)
+                fii_data.update(fundamentals_as_of=None, fundamentals_source=None,
+                                fundamentals_fetched_at=None, ranking_calculated_at=None)
 
                 if ticker in existing_tickers:
                     # Update
                     fii_data['updated_at'] = datetime.now()
-                    db.query(FIIDB).filter(FIIDB.ticker == ticker).update(fii_data)
+                    affected = db.query(FIIDB).filter(
+                        FIIDB.ticker == ticker, FIIDB.market == market,
+                        FIIDB.price_as_of.is_(None)
+                    ).update(fii_data)
+                    if not affected:
+                        continue
                 else:
                     # Insert
                     new_objects.append(FIIDB(**fii_data))
@@ -470,7 +578,8 @@ class DatabaseManager:
             query = db.query(UpdateLogDB).filter(
                 and_(
                     UpdateLogDB.asset_type == asset_type,
-                    UpdateLogDB.status == 'success'
+                    UpdateLogDB.status == 'success',
+                    UpdateLogDB.records_updated > 0
                 )
             )
             
@@ -533,7 +642,10 @@ class DatabaseManager:
             }
             
             # Get most recent update
-            last_log = db.query(UpdateLogDB).order_by(
+            last_log = db.query(UpdateLogDB).filter(
+                UpdateLogDB.status == 'success',
+                UpdateLogDB.records_updated > 0
+            ).order_by(
                 UpdateLogDB.completed_at.desc()
             ).first()
             
