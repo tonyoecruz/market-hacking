@@ -1,4 +1,4 @@
-"""SCOPE3 market scheduler: validated updates and isolated BRAPI pilot."""
+"""SCOPE3 market scheduler: validated updates and private BRAPI persistence pilot."""
 import logging
 import os
 import sys
@@ -168,25 +168,64 @@ def _run_update(name, asset_type, market, updater):
         return {'success':False,'count':0,'message':f'ERROR: {msg}'}
 
 
-def _brapi_pilot():
-    """Read-only pilot, max 3 quote requests per UTC day, reserved before calls.
+def _save_brapi_internal_quotes(quotes):
+    """Store the latest validated pilot quotes in an internal schema only."""
+    types = {'PETR4': 'stocks', 'MXRF11': 'fiis', 'BOVA11': 'etfs'}
+    if quotes.empty:
+        return 0
+    statement = text("""
+        INSERT INTO scope3_market_internal.brapi_quotes
+            (asset_type, market, ticker, currency, price, price_as_of,
+             price_fetched_at, price_source)
+        VALUES
+            (:asset_type, :market, :ticker, :currency, :price, :price_as_of,
+             :price_fetched_at, :price_source)
+        ON CONFLICT (asset_type, market, ticker) DO UPDATE SET
+            currency = EXCLUDED.currency,
+            price = EXCLUDED.price,
+            price_as_of = EXCLUDED.price_as_of,
+            price_fetched_at = EXCLUDED.price_fetched_at,
+            price_source = EXCLUDED.price_source
+        WHERE scope3_market_internal.brapi_quotes.price_as_of < EXCLUDED.price_as_of
+    """)
+    count = 0
+    with db.engine.begin() as conn:
+        for row in quotes.to_dict('records'):
+            kind = types.get(row['ticker'])
+            if not kind or row['market'] != 'BR' or row['currency'] != 'BRL' or row['price_source'] != 'BRAPI_QUOTE':
+                raise DataUpdateError('Unexpected internal quote identity')
+            payload = {k: row[k] for k in ('ticker','market','currency','price','price_source')}
+            payload['asset_type'] = kind
+            payload['price_as_of'] = pd.Timestamp(row['price_as_of']).to_pydatetime()
+            payload['price_fetched_at'] = pd.Timestamp(row['price_fetched_at']).to_pydatetime()
+            count += conn.execute(statement, payload).rowcount
+    return count
 
-    Called only under the cycle lock. No public display or price writes yet:
-    ranking consumers and redistribution rights must first be validated.
+
+def _brapi_pilot():
+    """Internal persistence pilot, max three requests per UTC day.
+
+    A separate reservation permits one additional batch on the transition day.
+    No writes to public stocks, fiis or etfs; no public redistribution.
+    Called under the distributed market cycle lock.
     """
     if not os.getenv('BRAPI_TOKEN','').strip():
         return 'SKIPPED: token not configured'
+    if db.engine.dialect.name != 'postgresql':
+        return 'SKIPPED: internal quote storage requires PostgreSQL'
     day = datetime.now(timezone.utc).date().isoformat()
-    key = 'brapi_pilot_last_reserved_utc'
+    key = 'brapi_internal_last_reserved_utc'
     if db.get_setting(key) == day:
-        return 'SKIPPED: daily pilot already reserved'
-    db.set_setting(key, day, 'BRAPI pilot daily reservation (UTC)')
+        return 'SKIPPED: daily internal pilot already reserved'
+    # Check storage before reserving or consuming any API calls.
+    with db.engine.connect() as conn:
+        conn.execute(text('SELECT ticker FROM scope3_market_internal.brapi_quotes LIMIT 0'))
+    db.set_setting(key, day, 'BRAPI internal pilot daily reservation (UTC)')
     quotes = data_utils.get_verified_br_quotes(['PETR4','MXRF11','BOVA11'], max_requests=3)
-    logger.info('[BRAPI PILOT] attempted=%s valid=%s status=%s; no DB quote writes',
-                quotes.attrs.get('attempted'), len(quotes), quotes.attrs.get('status'))
-    for row in quotes.to_dict('records'):
-        logger.info('[BRAPI PILOT] %s price=%s as_of=%s', row['ticker'], row['price'], row['price_as_of'])
-    return f"{quotes.attrs.get('status','ERROR')} ({len(quotes)} verified quotes; read-only)"
+    saved = _save_brapi_internal_quotes(quotes)
+    logger.info('[BRAPI INTERNAL] attempted=%s valid=%s saved=%s collection=%s; public writes=0',
+                quotes.attrs.get('attempted'), len(quotes), saved, quotes.attrs.get('status'))
+    return f"{quotes.attrs.get('status','ERROR')} ({len(quotes)} verified; {saved} internal writes)"
 
 
 def update_all_data():
@@ -202,7 +241,7 @@ def _update_all_data_locked():
     try:
         results['brapi_pilot'] = _brapi_pilot()
     except Exception as exc:
-        logger.error('[BRAPI PILOT] failed: %s', type(exc).__name__)
+        logger.error('[BRAPI INTERNAL] failed: %s', type(exc).__name__)
         results['brapi_pilot'] = 'ERROR: pilot failed'
     jobs = [('stocks_br','stocks','BR',update_stocks_br),
             ('stocks_us','stocks','US',update_stocks_us),
