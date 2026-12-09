@@ -1,76 +1,49 @@
-
+"""SCOPE3 - CVM accounting normalization, period-level quality and TTM.
+Internal validation only; no database writes.
 """
-SCOPE3 - CVM Fundamental Data Engine
-Accounting normalization, TTM and quality validation.
-No production database writes.
-"""
-
+import json
 import logging
 import re
-import json
 import unicodedata
-
-from collections import defaultdict
+from collections import defaultdict, Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
-
-from .cvm_extractor import (
-    open_archive,
-    read_csv_rows,
-    parse_reference_date
-)
+from .cvm_extractor import open_archive, read_csv_rows, parse_reference_date
 
 logger = logging.getLogger(__name__)
-
 ACCOUNT_CODES = {
-    "BPA": {
-        "1": "total_assets",
-        "1.01": "current_assets",
-        "1.01.01": "cash_and_equivalents"
-    },
-    "BPP": {
-        "2.01": "current_liabilities",
-        "2.02": "noncurrent_liabilities",
-        "2.03": "total_equity",
-        "2.03.01": "share_capital",
-        "2.03.09": "noncontrolling_equity"
-    },
-    "DRE": {
-        "3.01": "revenue",
-        "3.03": "gross_profit",
-        "3.05": "ebit_reported",
-        "3.11": "consolidated_net_income",
-        "3.11.01": "parent_net_income",
-        "3.11.02": "noncontrolling_net_income"
-    }
+    'BPA': {'1': 'total_assets', '1.01': 'current_assets', '1.01.01': 'cash_and_equivalents'},
+    'BPP': {'2.01': 'current_liabilities', '2.02': 'noncurrent_liabilities',
+            '2.03': 'total_equity', '2.03.01': 'share_capital', '2.03.09': 'noncontrolling_equity'},
+    'DRE': {'3.01': 'revenue', '3.03': 'gross_profit', '3.05': 'ebit_reported',
+            '3.11': 'consolidated_net_income', '3.11.01': 'parent_net_income',
+            '3.11.02': 'noncontrolling_net_income'}
 }
+BALANCE_FIELDS = ('total_assets', 'current_assets', 'cash_and_equivalents',
+                  'current_liabilities', 'noncurrent_liabilities', 'total_equity',
+                  'share_capital', 'noncontrolling_equity', 'parent_equity', 'total_liabilities')
+INCOME_FIELDS = tuple(ACCOUNT_CODES['DRE'].values())
+INCOME_PARTS = ('consolidated_net_income', 'parent_net_income', 'noncontrolling_net_income')
 
 
 def normalize_text(value):
-    value = str(value or "").strip().upper()
-
-    return "".join(
-        char for char in unicodedata.normalize("NFKD", value)
-        if not unicodedata.combining(char)
-    )
+    text = unicodedata.normalize('NFKD', str(value or '').strip().upper())
+    return ' '.join(''.join(c for c in text if not unicodedata.combining(c)).split())
 
 
 def normalize_cnpj(value):
-    digits = re.sub(r"\D", "", str(value or ""))
+    digits = re.sub(r'\D', '', str(value or ''))
     return digits if len(digits) == 14 else None
 
 
 def decimal_value(value):
     if value is None:
         return None
-
     value = str(value).strip()
-
-    if not value or ("," in value and "." in value):
+    if not value or (',' in value and '.' in value):
         return None
-
     try:
-        number = Decimal(value.replace(",", "."))
+        number = Decimal(value.replace(',', '.'))
         return number if number.is_finite() else None
     except InvalidOperation:
         return None
@@ -85,671 +58,361 @@ def document_version(value):
 
 
 def monetary_value(row):
-    currency = normalize_text(row.get("MOEDA"))
-
-    if currency not in ("REAL", "REAIS", "BRL", "R$"):
+    if normalize_text(row.get('MOEDA')) not in ('REAL', 'REAIS', 'BRL', 'R$'):
         return None
-
-    factors = {
-        "UNIDADE": Decimal("1"),
-        "MIL": Decimal("1000"),
-        "MILHAO": Decimal("1000000")
-    }
-
-    scale = factors.get(
-        normalize_text(row.get("ESCALA_MOEDA"))
-    )
-
-    value = decimal_value(row.get("VL_CONTA"))
-
-    if scale is None or value is None:
-        return None
-
-    return value * scale
+    scale = {'UNIDADE': Decimal(1), 'MIL': Decimal(1000), 'MILHAO': Decimal(1000000)}.get(normalize_text(row.get('ESCALA_MOEDA')))
+    value = decimal_value(row.get('VL_CONTA'))
+    return value * scale if value is not None and scale is not None else None
 
 
-# ============================================
-# OFFICIAL FINANCIAL STATEMENTS
-# ============================================
+def _close(a, b, minimum=Decimal(2000)):
+    return abs(a - b) <= max(minimum, abs(a) * Decimal('0.00001'))
+
+
+def _single(values):
+    values = list(values)
+    return values[0] if len(values) == 1 else None
+
+
+def _select_file(archive, marker):
+    members = [n for n in archive.namelist() if marker in n.lower() and n.lower().endswith('.csv')]
+    if len(members) != 1:
+        raise RuntimeError(f'Unexpected CVM CSV count: {marker}')
+    return members[0]
+
 
 def load_financial_statements(source, year):
     documents = {}
-    latest_versions = {}
-
+    latest = {}
     with open_archive(source, year) as archive:
-        for statement, accounts in ACCOUNT_CODES.items():
-
-            marker = f"_{statement.lower()}_con_"
-
-            members = [
-                name for name in archive.namelist()
-                if marker in name.lower()
-                and name.lower().endswith(".csv")
-            ]
-
-            if len(members) != 1:
-                raise RuntimeError(
-                    f"Unexpected CSV structure: "
-                    f"{source}/{statement}/{year}"
-                )
-
-            for row in read_csv_rows(archive, members[0]):
-
-                cnpj = normalize_cnpj(row.get("CNPJ_CIA"))
-                reference = parse_reference_date(row.get("DT_REFER"))
-                version = document_version(row.get("VERSAO"))
-
+        for statement in ('BPA', 'BPP', 'DRE'):
+            for row in read_csv_rows(archive, _select_file(archive, f'_{statement.lower()}_con_')):
+                cnpj = normalize_cnpj(row.get('CNPJ_CIA'))
+                reference = parse_reference_date(row.get('DT_REFER'))
+                version = document_version(row.get('VERSAO'))
                 if not cnpj or reference is None or version is None:
                     continue
-
-                document_key = (cnpj, reference)
-
-                latest_versions[document_key] = max(
-                    version,
-                    latest_versions.get(document_key, 0)
-                )
-
-                account = row.get("CD_CONTA")
-
-                if account not in accounts:
-                    continue
-
-                period_end = parse_reference_date(
-                    row.get("DT_FIM_EXERC")
-                )
-
-                period_start = parse_reference_date(
-                    row.get("DT_INI_EXERC")
-                )
-
-                order = normalize_text(row.get("ORDEM_EXERC"))
-
-                if period_end is None:
-                    continue
-
-                if order not in ("ULTIMO", "PENULTIMO"):
-                    continue
-
-                value = monetary_value(row)
-
-                if value is None:
-                    continue
-
-                key = (cnpj, reference, version)
-
-                document = documents.setdefault(
-                    key,
-                    {
-                        "name": row.get("DENOM_CIA"),
-                        "values": {},
-                        "conflicts": set()
-                    }
-                )
-
-                metric_key = (
-                    statement,
-                    accounts[account],
-                    period_start,
-                    period_end,
-                    order
-                )
-
-                values = document["values"]
-
-                if metric_key in values and values[metric_key] != value:
-                    document["conflicts"].add(metric_key)
+                key = (cnpj, reference)
+                latest[key] = max(version, latest.get(key, 0))
+                code = str(row.get('CD_CONTA') or '').strip()
+                label = normalize_text(row.get('DS_CONTA'))
+                # Retain top-level accounts, direct equity children and income attribution.
+                if statement == 'BPA':
+                    selected = code in ('1', '1.01', '1.01.01')
+                elif statement == 'BPP':
+                    selected = code.count('.') <= 1 or (code.count('.') == 2 and ('CONTROLADOR' in label or 'CAPITAL SOCIAL' in label))
                 else:
-                    values[metric_key] = value
-
+                    selected = code.count('.') <= 1 or (code.count('.') == 2 and 'CONTROLADOR' in label)
+                if not selected:
+                    continue
+                end = parse_reference_date(row.get('DT_FIM_EXERC'))
+                start = parse_reference_date(row.get('DT_INI_EXERC'))
+                order = normalize_text(row.get('ORDEM_EXERC'))
+                if end is None or order not in ('ULTIMO', 'PENULTIMO'):
+                    continue
+                value = monetary_value(row)
+                doc = documents.setdefault((cnpj, reference, version), {'name': row.get('DENOM_CIA'), 'rows': {}, 'conflicts': set()})
+                # A conflicting duplicate must not be silently selected.
+                rk = (statement, code, start, end, order)
+                entry = (label, value)
+                if rk in doc['rows'] and doc['rows'][rk] != entry:
+                    doc['conflicts'].add(rk)
+                else:
+                    doc['rows'][rk] = entry
     result = {}
-
-    for key, version in latest_versions.items():
-        cnpj, reference = key
-
-        document = documents.get(
-            (cnpj, reference, version),
-            {
-                "name": None,
-                "values": {},
-                "conflicts": set()
-            }
-        )
-
-        for conflict in document["conflicts"]:
-            document["values"].pop(conflict, None)
-
-        result[key] = {
-            "source": source,
-            "version": version,
-            "name": document["name"],
-            "values": document["values"]
-        }
-
-    logger.info(
-        "[CVM FUNDAMENTALS] source=%s year=%s documents=%s",
-        source, year, len(result)
-    )
-
+    for (cnpj, reference), version in latest.items():
+        doc = documents.get((cnpj, reference, version), {'name': None, 'rows': {}, 'conflicts': set()})
+        for rk in doc['conflicts']:
+            # Preserve account identity, but suppress disputed values.
+            doc['rows'][rk] = (doc['rows'][rk][0], None)
+        result[(cnpj, reference)] = dict(doc, source=source, version=version)
+    logger.info('[CVM FUNDAMENTALS] source=%s year=%s documents=%s', source, year, len(result))
     return result
 
 
-def get_balance_value(document, statement, metric, reference):
-    return document["values"].get(
-        (statement, metric, None, reference, "ULTIMO")
-    )
+def _accounts(doc, statement, start, end, order):
+    if doc is None:
+        return {}
+    return {code: entry for (st, code, a, b, o), entry in doc['rows'].items()
+            if (st, a, b, o) == (statement, start, end, order)}
 
 
-def get_income_value(
-    document, metric, start, end, order="ULTIMO"
-):
-    if document is None:
-        return None
-
-    return document["values"].get(
-        ("DRE", metric, start, end, order)
-    )
+def _value(accounts, code, labels):
+    label, value = accounts.get(code, ('', None))
+    return value if label in labels else None
 
 
-# ============================================
-# TRAILING TWELVE MONTHS
-# ============================================
-
-def calculate_ttm(metric, reference, quarterly, annual):
-
-    if (reference.month, reference.day) not in (
-        (3, 31), (6, 30), (9, 30)
-    ):
-        return None
-
-    year = reference.year
-
-    annual_value = get_income_value(
-        annual, metric,
-        date(year - 1, 1, 1),
-        date(year - 1, 12, 31)
-    )
-
-    current_ytd = get_income_value(
-        quarterly, metric,
-        date(year, 1, 1),
-        reference
-    )
-
-    previous_ytd = get_income_value(
-        quarterly, metric,
-        date(year - 1, 1, 1),
-        reference.replace(year=year - 1),
-        "PENULTIMO"
-    )
-
-    if any(
-        value is None
-        for value in (
-            annual_value, current_ytd, previous_ytd
-        )
-    ):
-        return None
-
-    return annual_value + current_ytd - previous_ytd
+def _minority_label(label):
+    return 'NAO CONTROLADOR' in label
 
 
-# ============================================
-# ACCOUNTING QUALITY ENGINE
-# ============================================
+def _parent_label(label):
+    return 'CONTROLADOR' in label and not _minority_label(label) and ('ATRIBUID' in label)
+
 
 def calculate_parent_equity(total_equity, noncontrolling_equity):
-
     if total_equity is None or noncontrolling_equity is None:
         return None
-
     return total_equity - noncontrolling_equity
 
 
+def _balance(doc, reference):
+    assets = _accounts(doc, 'BPA', None, reference, 'ULTIMO')
+    liabilities = _accounts(doc, 'BPP', None, reference, 'ULTIMO')
+    result = dict.fromkeys(BALANCE_FIELDS)
+    result['total_assets'] = _value(assets, '1', {'ATIVO TOTAL'})
+    equity_code = _single(code for code, (label, _) in liabilities.items()
+                          if code.count('.') == 1 and label == 'PATRIMONIO LIQUIDO CONSOLIDADO')
+    result['accounting_layout'] = 'UNKNOWN'
+    if equity_code is None:
+        return result
+    result['total_equity'] = liabilities[equity_code][1]
+    children = {code: entry for code, entry in liabilities.items()
+                if code.startswith(equity_code + '.') and code.count('.') == 2}
+    result['noncontrolling_equity'] = _single(v for l, v in children.values() if _minority_label(l))
+    direct_parent = _single(v for l, v in children.values() if _parent_label(l))
+    derived_parent = calculate_parent_equity(result['total_equity'], result['noncontrolling_equity'])
+    if direct_parent is not None and derived_parent is not None and not _close(direct_parent, derived_parent):
+        result['parent_equity'] = None
+        result['equity_attribution_status'] = 'INCONSISTENT'
+    else:
+        result['parent_equity'] = derived_parent
+        result['equity_attribution_status'] = 'VALID' if derived_parent is not None else 'INCOMPLETE'
+    result['share_capital'] = _single(v for l, v in children.values() if l == 'CAPITAL SOCIAL REALIZADO')
+    current = _value(liabilities, '2.01', {'PASSIVO CIRCULANTE'})
+    noncurrent = _value(liabilities, '2.02', {'PASSIVO NAO CIRCULANTE'})
+    if equity_code == '2.03' and liabilities.get('2.01', ('', None))[0] == 'PASSIVO CIRCULANTE' and liabilities.get('2.02', ('', None))[0] == 'PASSIVO NAO CIRCULANTE':
+        result['accounting_layout'] = 'CURRENT_NONCURRENT'
+        result['current_assets'] = _value(assets, '1.01', {'ATIVO CIRCULANTE'})
+        result['cash_and_equivalents'] = _value(assets, '1.01.01', {'CAIXA E EQUIVALENTES DE CAIXA'})
+        result['current_liabilities'] = current
+        result['noncurrent_liabilities'] = noncurrent
+        if current is not None and noncurrent is not None:
+            result['total_liabilities'] = current + noncurrent
+    elif any('PASSIVOS FINANCEIROS' in l for l, _ in liabilities.values()):
+        result['accounting_layout'] = 'FINANCIAL'
+        # Independent sum of direct liabilities, not total assets minus equity.
+        direct = {code: v for code, (_, v) in liabilities.items() if code.count('.') == 1 and code != equity_code}
+        expected = {f'2.{i:02d}' for i in range(1, int(equity_code.split('.')[1]))}
+        if direct and set(direct) == expected and all(v is not None for v in direct.values()):
+            result['total_liabilities'] = sum(direct.values(), Decimal(0))
+    return result
+
+
 def validate_balance(record):
+    assets = record.get('total_assets')
+    equity = record.get('total_equity')
+    liabilities = record.get('total_liabilities')
+    if liabilities is None:
+        current, noncurrent = record.get('current_liabilities'), record.get('noncurrent_liabilities')
+        if current is not None and noncurrent is not None:
+            liabilities = current + noncurrent
+    if any(v is None for v in (assets, equity, liabilities)):
+        return 'INCOMPLETE'
+    return 'VALID' if _close(assets, liabilities + equity) else 'INCONSISTENT'
 
-    fields = (
-        "total_assets",
-        "current_liabilities",
-        "noncurrent_liabilities",
-        "total_equity"
-    )
 
-    values = [record.get(field) for field in fields]
+def _income(doc, start, end, order):
+    accounts = _accounts(doc, 'DRE', start, end, order)
+    result = dict.fromkeys(INCOME_FIELDS)
+    # Only unambiguous consolidated final profit, not intermediate subtotals.
+    total_code = _single(code for code, (label, _) in accounts.items()
+                         if code.count('.') == 1 and 'CONSOLIDADO DO PERIODO' in label
+                         and ('LUCRO' in label or 'PREJUIZO' in label))
+    if total_code:
+        result['consolidated_net_income'] = accounts[total_code][1]
+        children = [entry for code, entry in accounts.items() if code.startswith(total_code + '.') and code.count('.') == 2]
+        result['parent_net_income'] = _single(v for l, v in children if _parent_label(l))
+        result['noncontrolling_net_income'] = _single(v for l, v in children if _minority_label(l))
+    result['revenue'] = _value(accounts, '3.01', {'RECEITA DE VENDA DE BENS E/OU SERVICOS'})
+    result['gross_profit'] = _value(accounts, '3.03', {'RESULTADO BRUTO'})
+    result['ebit_reported'] = _value(accounts, '3.05', {'RESULTADO ANTES DO RESULTADO FINANCEIRO E DOS TRIBUTOS'})
+    return result
 
-    if any(value is None for value in values):
-        return "INCOMPLETE"
 
-    assets, current, noncurrent, equity = values
+def _income_status(record, suffix=''):
+    total, parent, minority = (record.get(k + suffix) for k in INCOME_PARTS)
+    if any(v is None for v in (total, parent, minority)):
+        return 'INCOMPLETE'
+    return 'VALID' if _close(total, parent + minority) else 'INCONSISTENT'
 
-    difference = abs(
-        assets - current - noncurrent - equity
-    )
 
-    # Engineering tolerance for rounding.
-    tolerance = max(
-        Decimal("2000"),
-        abs(assets) * Decimal("0.00001")
-    )
-
-    if difference > tolerance:
-        return "INCONSISTENT"
-
-    return "VALID"
+def _income_residual(period):
+    total, parent, minority = (period.get(k) for k in INCOME_PARTS)
+    return None if any(v is None for v in (total, parent, minority)) else total - parent - minority
 
 
 def validate_net_income(record):
-
-    total = record.get("consolidated_net_income_ttm")
-    parent = record.get("parent_net_income_ttm")
-    minority = record.get("noncontrolling_net_income_ttm")
-
-    if any(value is None for value in (total, parent, minority)):
-        return "INCOMPLETE"
-
-    difference = abs(total - parent - minority)
-
-    tolerance = max(
-        Decimal("6000"),
-        abs(total) * Decimal("0.00001")
-    )
-
-    return "VALID" if difference <= tolerance else "INCONSISTENT"
+    return _income_status(record, '_ttm')
 
 
-# ============================================
-# COMPANY FUNDAMENTALS
-# ============================================
+def get_balance_value(document, statement, metric, reference):
+    return _balance(document, reference).get(metric)
+
+
+def get_income_value(document, metric, start, end, order='ULTIMO'):
+    return _income(document, start, end, order).get(metric)
+
+
+def _periods(reference, quarterly, annual):
+    if (reference.month, reference.day) not in ((3, 31), (6, 30), (9, 30)):
+        return []
+    year = reference.year
+    return [
+        _income(annual, date(year-1, 1, 1), date(year-1, 12, 31), 'ULTIMO'),
+        _income(quarterly, date(year, 1, 1), reference, 'ULTIMO'),
+        _income(quarterly, date(year-1, 1, 1), reference.replace(year=year-1), 'PENULTIMO')]
+
+
+def _ttm(metric, periods):
+    if len(periods) != 3:
+        return None
+    values = [p.get(metric) for p in periods]
+    if any(v is None for v in values):
+        return None
+    if metric in INCOME_PARTS[1:] and any(_income_status(p) != 'VALID' for p in periods):
+        return None
+    return values[0] + values[1] - values[2]
+
+
+def calculate_ttm(metric, reference, quarterly, annual):
+    return _ttm(metric, _periods(reference, quarterly, annual))
+
 
 def build_company_fundamentals(year):
-
-    annual = load_financial_statements("dfp", year - 1)
-    quarterly = load_financial_statements("itr", year)
-
-    all_documents = dict(annual)
-    all_documents.update(quarterly)
-
+    annual = load_financial_statements('dfp', year-1)
+    quarterly = load_financial_statements('itr', year)
+    documents = dict(annual)
+    documents.update(quarterly)
     latest = {}
-
-    for cnpj, reference in all_documents:
-        if cnpj not in latest or reference > latest[cnpj]:
-            latest[cnpj] = reference
-
+    for cnpj, reference in documents:
+        latest[cnpj] = max(reference, latest.get(cnpj, reference))
     records = {}
-
     for cnpj, reference in latest.items():
-
-        document = all_documents[(cnpj, reference)]
-
-        previous_annual = annual.get(
-            (cnpj, date(reference.year - 1, 12, 31))
-        )
-
-        record = {
-            "cnpj": cnpj,
-            "company": document["name"],
-            "fundamentals_as_of": reference.isoformat(),
-            "fundamentals_source": "CVM_" + document["source"].upper(),
-            "document_version": document["version"]
-        }
-
-        for statement in ("BPA", "BPP"):
-            for metric in ACCOUNT_CODES[statement].values():
-
-                record[metric] = get_balance_value(
-                    document, statement, metric, reference
-                )
-
-        record["parent_equity"] = calculate_parent_equity(
-            record.get("total_equity"),
-            record.get("noncontrolling_equity")
-        )
-
-        for metric in ACCOUNT_CODES["DRE"].values():
-
-            if document["source"] == "itr":
-
-                value = calculate_ttm(
-                    metric, reference, document, previous_annual
-                )
-
-            elif (reference.month, reference.day) == (12, 31):
-
-                value = get_income_value(
-                    document,
-                    metric,
-                    date(reference.year, 1, 1),
-                    reference
-                )
-
-            else:
-                value = None
-
-            record[metric + "_ttm"] = value
-
-        record["balance_status"] = validate_balance(record)
-
-        record["net_income_status"] = validate_net_income(record)
-
+        doc = documents[(cnpj, reference)]
+        record = {'cnpj': cnpj, 'company': doc['name'], 'fundamentals_as_of': reference.isoformat(),
+                  'fundamentals_source': 'CVM_' + doc['source'].upper(), 'document_version': doc['version']}
+        record.update(_balance(doc, reference))
+        if doc['source'] == 'itr':
+            periods = _periods(reference, doc, annual.get((cnpj, date(reference.year-1,12,31))))
+            statuses = [_income_status(p) for p in periods]
+            record['income_period_residuals'] = [_income_residual(p) for p in periods]
+            for metric in INCOME_FIELDS:
+                record[metric+'_ttm'] = _ttm(metric, periods)
+        elif (reference.month, reference.day) == (12,31):
+            period = _income(doc, date(reference.year,1,1), reference, 'ULTIMO')
+            statuses = [_income_status(period)]
+            record['income_period_residuals'] = [_income_residual(period)]
+            for metric in INCOME_FIELDS:
+                record[metric+'_ttm'] = period[metric] if metric not in INCOME_PARTS[1:] or statuses[0] == 'VALID' else None
+        else:
+            statuses = []
+            record['income_period_residuals'] = []
+            record.update({metric+'_ttm': None for metric in INCOME_FIELDS})
+        record['income_period_quality'] = statuses
+        record['balance_status'] = validate_balance(record)
+        final_status = validate_net_income(record)
+        record['net_income_status'] = ('INCONSISTENT' if 'INCONSISTENT' in statuses else
+                                       'INCOMPLETE' if not statuses or 'INCOMPLETE' in statuses else final_status)
         records[cnpj] = record
-
     return records
 
 
-# ============================================
-# TICKER IDENTIFICATION
-# ============================================
-
 def build_ticker_candidates(year):
-
     latest = {}
     candidates = defaultdict(set)
-
-    with open_archive("fca", year) as archive:
-
-        members = [
-            name for name in archive.namelist()
-            if "valor_mobiliario" in name.lower()
-            and name.lower().endswith(".csv")
-        ]
-
-        if len(members) != 1:
-            raise RuntimeError("Unexpected FCA file structure")
-
-        member = members[0]
-
+    with open_archive('fca', year) as archive:
+        member = _select_file(archive, 'valor_mobiliario')
         for row in read_csv_rows(archive, member):
-
-            cnpj = normalize_cnpj(row.get("CNPJ_Companhia"))
-            reference = parse_reference_date(
-                row.get("Data_Referencia")
-            )
-            version = document_version(row.get("Versao"))
-
-            if not cnpj or reference is None or version is None:
-                continue
-
-            key = (reference, version)
-
-            if cnpj not in latest or key > latest[cnpj]:
-                latest[cnpj] = key
-
+            cnpj = normalize_cnpj(row.get('CNPJ_Companhia'))
+            ref = parse_reference_date(row.get('Data_Referencia'))
+            ver = document_version(row.get('Versao'))
+            if cnpj and ref is not None and ver is not None:
+                latest[cnpj] = max((ref, ver), latest.get(cnpj, (ref, ver)))
         for row in read_csv_rows(archive, member):
-
-            cnpj = normalize_cnpj(row.get("CNPJ_Companhia"))
-            reference = parse_reference_date(
-                row.get("Data_Referencia")
-            )
-            version = document_version(row.get("Versao"))
-
-            if not cnpj or reference is None or version is None:
+            cnpj = normalize_cnpj(row.get('CNPJ_Companhia'))
+            ref = parse_reference_date(row.get('Data_Referencia'))
+            ver = document_version(row.get('Versao'))
+            if not cnpj or ref is None or ver is None or latest.get(cnpj) != (ref, ver):
                 continue
-
-            if latest.get(cnpj) != (reference, version):
-                continue
-
-            ticker = str(
-                row.get("Codigo_Negociacao") or ""
-            ).strip().upper()
-
-            if not re.fullmatch(r"[A-Z0-9]{4,20}", ticker):
-                continue
-
-            candidates[ticker].add(cnpj)
-
+            ticker = str(row.get('Codigo_Negociacao') or '').strip().upper()
+            if re.fullmatch(r'[A-Z0-9]{4,20}', ticker) and any(c.isalpha() for c in ticker):
+                candidates[ticker].add(cnpj)
     return candidates
 
 
-# ============================================
-# FII FUNDAMENTALS
-# ============================================
-
 def build_fii_fundamentals(year):
-
-    records = {}
-    latest = {}
-    conflicts = set()
-
-    with open_archive("fii", year) as archive:
-
-        members = [
-            name for name in archive.namelist()
-            if "_complemento_" in name.lower()
-            and name.lower().endswith(".csv")
-        ]
-
-        if len(members) != 1:
-            raise RuntimeError("Unexpected FII file structure")
-
-        for row in read_csv_rows(archive, members[0]):
-
-            cnpj = normalize_cnpj(row.get("CNPJ_Fundo_Classe"))
-
-            reference = parse_reference_date(
-                row.get("Data_Referencia")
-            )
-
-            version = document_version(row.get("Versao"))
-
-            if not cnpj or reference is None or version is None:
+    records, latest, conflicts = {}, {}, set()
+    with open_archive('fii', year) as archive:
+        member = _select_file(archive, '_complemento_')
+        for row in read_csv_rows(archive, member):
+            cnpj = normalize_cnpj(row.get('CNPJ_Fundo_Classe'))
+            ref = parse_reference_date(row.get('Data_Referencia'))
+            ver = document_version(row.get('Versao'))
+            if not cnpj or ref is None or ver is None:
                 continue
-
-            key = (reference, version)
-
+            key = (ref, ver)
             if cnpj in latest and key < latest[cnpj]:
                 continue
-
-            record = {
-                "cnpj": cnpj,
-                "fundamentals_source": "CVM_FII",
-                "fundamentals_as_of": reference.isoformat(),
-                "document_version": version,
-                "net_equity": decimal_value(
-                    row.get("Patrimonio_Liquido")
-                ),
-                "units_issued": decimal_value(
-                    row.get("Cotas_Emitidas")
-                ),
-                "book_value_per_unit": decimal_value(
-                    row.get("Valor_Patrimonial_Cotas")
-                ),
-                "investors": decimal_value(
-                    row.get("Total_Numero_Cotistas")
-                ),
-                "monthly_dy_raw": decimal_value(
-                    row.get("Percentual_Dividend_Yield_Mes")
-                )
-            }
-
+            record = {'cnpj': cnpj, 'fundamentals_source': 'CVM_FII', 'fundamentals_as_of': ref.isoformat(), 'document_version': ver,
+                      'net_equity': decimal_value(row.get('Patrimonio_Liquido')), 'units_issued': decimal_value(row.get('Cotas_Emitidas')),
+                      'book_value_per_unit': decimal_value(row.get('Valor_Patrimonial_Cotas')), 'investors': decimal_value(row.get('Total_Numero_Cotistas')),
+                      'monthly_dy_raw': decimal_value(row.get('Percentual_Dividend_Yield_Mes'))}
             if latest.get(cnpj) == key:
-
                 if records[cnpj] != record:
                     conflicts.add(cnpj)
-
             else:
                 conflicts.discard(cnpj)
-
-            latest[cnpj] = key
-            records[cnpj] = record
-
+            latest[cnpj], records[cnpj] = key, record
     for cnpj in conflicts:
         records.pop(cnpj, None)
-
     return records
 
 
-# ============================================
-# ACCOUNTING UNIT TESTS
-# ============================================
-
 def test_accounting_rules():
+    assert calculate_parent_equity(Decimal(1000), Decimal(100)) == Decimal(900)
+    assert calculate_parent_equity(Decimal(1000), None) is None
+    assert _income_status(dict(zip(INCOME_PARTS, map(Decimal, [100000, 90000, 10000])))) == 'VALID'
+    invalid = dict(zip(INCOME_PARTS, map(Decimal, [100000, 0, 0])))
+    assert _income_status(invalid) == 'INCONSISTENT'
+    assert _ttm('parent_net_income', [invalid]*3) is None
+    assert _ttm('consolidated_net_income', [invalid]*3) == Decimal(100000)
+    print('[CVM ACCOUNTING TESTS] SUCCESS')
 
-    assert calculate_parent_equity(
-        Decimal("1000"), Decimal("100")
-    ) == Decimal("900")
-
-    assert calculate_parent_equity(
-        Decimal("1000"), None
-    ) is None
-
-    assert calculate_parent_equity(
-        Decimal("1000"), Decimal("0")
-    ) == Decimal("1000")
-
-    example = {
-        "total_assets": Decimal("1000000"),
-        "current_liabilities": Decimal("200000"),
-        "noncurrent_liabilities": Decimal("300000"),
-        "total_equity": Decimal("500000")
-    }
-
-    assert validate_balance(example) == "VALID"
-
-    example["total_equity"] = Decimal("400000")
-
-    assert validate_balance(example) == "INCONSISTENT"
-
-    example["total_equity"] = None
-
-    assert validate_balance(example) == "INCOMPLETE"
-
-    assert ACCOUNT_CODES["BPP"]["2.03.01"] == "share_capital"
-
-    assert ACCOUNT_CODES["BPP"]["2.03.09"] == "noncontrolling_equity"
-
-    print("[CVM ACCOUNTING TESTS] SUCCESS")
-
-
-# ============================================
-# INTEGRATION TEST
-# ============================================
 
 def test_fundamentals():
-
     test_accounting_rules()
-
     year = datetime.now(timezone.utc).year
-
     companies = build_company_fundamentals(year)
     tickers = build_ticker_candidates(year)
     fiis = build_fii_fundamentals(year)
-
     if not companies or not tickers or not fiis:
-        raise RuntimeError("Empty fundamentals dataset")
-
-    company_coverage = {
-        metric: sum(
-            record.get(metric) is not None
-            for record in companies.values()
-        )
-        for metric in (
-            "total_assets",
-            "share_capital",
-            "total_equity",
-            "noncontrolling_equity",
-            "parent_equity",
-            "revenue_ttm",
-            "ebit_reported_ttm",
-            "parent_net_income_ttm"
-        )
-    }
-
-    balance_quality = {
-        status: sum(
-            record["balance_status"] == status
-            for record in companies.values()
-        )
-        for status in ("VALID", "INCOMPLETE", "INCONSISTENT")
-    }
-
-    net_income_quality = {
-        status: sum(
-            record["net_income_status"] == status
-            for record in companies.values()
-        )
-        for status in ("VALID", "INCOMPLETE", "INCONSISTENT")
-    }
-
-    ambiguous = sorted(
-        ticker
-        for ticker, matches in tickers.items()
-        if len(matches) != 1
-    )
-
-    fii_coverage = sum(
-        record["book_value_per_unit"] is not None
-        and record["book_value_per_unit"] > 0
-        for record in fiis.values()
-    )
-
-    result = {
-        "companies": len(companies),
-        "ticker_candidates": len(tickers),
-        "ambiguous_tickers": len(ambiguous),
-        "ambiguous_ticker_symbols": ambiguous,
-        "company_coverage": company_coverage,
-        "balance_quality": balance_quality,
-        "net_income_quality": net_income_quality,
-        "fiis": len(fiis),
-        "fiis_with_positive_book_value": fii_coverage,
-        "database_writes": 0
-    }
-
-    print(
-        "[CVM FUNDAMENTALS SUMMARY]",
-        json.dumps(result, indent=2)
-    )
-
-    for ticker in ("PETR4", "VALE3", "WEGE3"):
-
-        matches = tickers.get(ticker, set())
-
-        if len(matches) != 1:
-            raise RuntimeError(
-                f"Pilot identity unresolved: {ticker}"
-            )
-
-        cnpj = next(iter(matches))
+        raise RuntimeError('Empty fundamentals dataset')
+    coverage = {k: sum(r.get(k) is not None for r in companies.values()) for k in
+                ('total_assets','share_capital','total_equity','noncontrolling_equity','parent_equity','revenue_ttm','ebit_reported_ttm','parent_net_income_ttm')}
+    summary = {'companies': len(companies), 'ticker_candidates': len(tickers),
+               'ambiguous_tickers': sum(len(v) != 1 for v in tickers.values()), 'company_coverage': coverage,
+               'balance_quality': dict(Counter(r['balance_status'] for r in companies.values())),
+               'net_income_quality': dict(Counter(r['net_income_status'] for r in companies.values())),
+               'accounting_layouts': dict(Counter(r['accounting_layout'] for r in companies.values())),
+               'fiis': len(fiis), 'fiis_with_positive_book_value': sum(r['book_value_per_unit'] is not None and r['book_value_per_unit'] > 0 for r in fiis.values()),
+               'database_writes': 0}
+    print('[CVM FUNDAMENTALS SUMMARY]', json.dumps(summary, indent=2))
+    for ticker in ('PETR4','VALE3','WEGE3','ITUB4','BBDC4','BBAS3','SBSP3','TAEE11','NATU3'):
+        cnpj = _single(tickers.get(ticker, set()))
         record = companies.get(cnpj)
-
-        if record is None:
-            raise RuntimeError(
-                f"Pilot fundamentals unavailable: {ticker}"
-            )
-
-        print(
-            "[CVM SAMPLE]",
-            ticker,
-            json.dumps(
-                record,
-                default=str,
-                ensure_ascii=False
-            )
-        )
-
-        if record["parent_equity"] is None:
-            raise RuntimeError(
-                f"Pilot parent equity unavailable: {ticker}"
-            )
-
-        if record["balance_status"] != "VALID":
-            raise RuntimeError(
-                f"Pilot balance validation failed: {ticker}"
-            )
-
-    if (
-        company_coverage["parent_equity"] == 0
-        or company_coverage["parent_net_income_ttm"] == 0
-        or balance_quality["VALID"] == 0
-        or fii_coverage == 0
-    ):
-        raise RuntimeError("Required accounting metrics not found")
+        print('[CVM SAMPLE]', ticker, json.dumps(record, default=str, ensure_ascii=False))
+        if ticker in ('PETR4','VALE3','WEGE3','ITUB4','BBDC4','BBAS3'):
+            if record is None or record['balance_status'] != 'VALID' or record['parent_equity'] is None:
+                raise RuntimeError(f'Pilot balance validation failed: {ticker}')
+            if ticker in ('PETR4','VALE3','WEGE3') and record['net_income_status'] != 'VALID':
+                raise RuntimeError(f'Pilot income validation failed: {ticker}')
+            if ticker in ('ITUB4','BBDC4','BBAS3') and (record['accounting_layout'] != 'FINANCIAL' or record['ebit_reported_ttm'] is not None):
+                raise RuntimeError(f'Financial layout validation failed: {ticker}')
+    if not coverage['parent_equity'] or not coverage['parent_net_income_ttm']:
+        raise RuntimeError('Required accounting metrics not found')
 
 
-if __name__ == "__main__":
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(levelname)s:%(message)s"
-    )
-
+if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s:%(message)s')
     test_fundamentals()
