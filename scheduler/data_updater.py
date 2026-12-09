@@ -228,6 +228,27 @@ def _brapi_pilot():
     return f"{quotes.attrs.get('status','ERROR')} ({len(quotes)} verified; {saved} internal writes)"
 
 
+def _cvm_fii_internal_refresh():
+    """Opt-in daily private refresh; legacy public jobs are unchanged."""
+    if os.getenv("CVM_FII_INTERNAL_ENABLED", "false").strip().lower() != "true":
+        return "SKIPPED: CVM FII internal refresh disabled"
+    if db.engine.dialect.name != "postgresql":
+        raise DataUpdateError("CVM internal refresh requires PostgreSQL")
+    from modules.cvm_fii_refresh import collect, persist_snapshots
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    key = "cvm_fii_internal_last_reserved_utc"
+    if db.get_setting(key) == day:
+        return "SKIPPED: CVM FII daily collection already reserved"
+    with db.engine.connect() as conn:
+        conn.execute(text("SELECT cnpj FROM scope3_market_internal.cvm_fii_latest LIMIT 0"))
+    db.set_setting(key, day, "CVM internal FII daily reservation (UTC)")
+    rows, summary = collect(now.year, now.date())
+    saved = persist_snapshots(db.engine, rows, summary)
+    logger.info("[CVM FII INTERNAL] collected=%s writes=%s valid=%s review=%s; public writes=0",
+                len(rows), saved, summary["valid_book_value"], summary["book_value_review"])
+    return f"SUCCESS ({len(rows)} collected; {saved} private writes)"
+
 def update_all_data():
     with _cycle_lock() as acquired:
         if not acquired:
@@ -243,6 +264,11 @@ def _update_all_data_locked():
     except Exception as exc:
         logger.error('[BRAPI INTERNAL] failed: %s', type(exc).__name__)
         results['brapi_pilot'] = 'ERROR: pilot failed'
+    try:
+        results['cvm_fii_internal'] = _cvm_fii_internal_refresh()
+    except Exception as exc:
+        logger.error("[CVM FII INTERNAL] failed: %s", type(exc).__name__)
+        results['cvm_fii_internal'] = "ERROR: internal refresh failed"
     jobs = [('stocks_br','stocks','BR',update_stocks_br),
             ('stocks_us','stocks','US',update_stocks_us),
             ('fiis','fiis','BR',update_fiis),
