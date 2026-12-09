@@ -10,6 +10,8 @@ class FiiPersistenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.engine = create_engine(os.environ["SCOPE3_TEST_POSTGRES_URL"])
+        if cls.engine.url.host not in ('localhost','127.0.0.1') or cls.engine.url.database != 'scope3_test':
+            raise RuntimeError('Refusing to run fixture DDL outside disposable CI database')
         with cls.engine.begin() as conn:
             conn.execute(text("CREATE SCHEMA scope3_market_internal"))
             for role in ("anon","authenticated","service_role"):
@@ -52,6 +54,21 @@ class FiiPersistenceTests(unittest.TestCase):
             self.save([first,second])
         with self.engine.connect() as conn:
             self.assertEqual(conn.execute(text("SELECT count(*) FROM scope3_market_internal.cvm_fii_latest WHERE cnpj='12345678000198'")).scalar(),0)
+
+    def test_z_live_full_snapshot_roundtrip(self):
+        from datetime import datetime, timezone
+        from modules.cvm_fii_refresh import collect
+        rows, summary = collect(datetime.now(timezone.utc).year)
+        self.assertGreater(len(rows), 0)
+        self.assertEqual(persist_snapshots(self.engine, rows, summary), len(rows))
+        self.assertEqual(persist_snapshots(self.engine, rows, summary), 0)
+        with self.engine.connect() as conn:
+            count = conn.execute(text("""
+                SELECT count(*) FROM scope3_market_internal.cvm_fii_latest
+                WHERE cnpj <> '12345678000199'
+                AND publication_allowed = false
+            """)).scalar()
+            self.assertEqual(count, len(rows))
 
 if __name__ == "__main__":
     unittest.main()
