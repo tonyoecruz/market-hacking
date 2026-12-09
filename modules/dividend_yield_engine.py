@@ -159,11 +159,19 @@ def persist_delivery(engine, delivery, as_of=None):
             result=compute_snapshot(record,quote)
             payload=json.dumps(record,sort_keys=True,separators=(",",":"),allow_nan=False)
             digest=hashlib.sha256(payload.encode()).hexdigest()
-            old=conn.execute(text("""SELECT delivery_sha256 FROM scope3_market_internal.dividend_history_snapshots
+            old=conn.execute(text("""SELECT delivery_sha256,result FROM scope3_market_internal.dividend_history_snapshots
                 WHERE provider=:p AND isin=:i AND as_of=:d AND delivery_id=:id"""),
-                {"p":key[0],"i":key[1],"d":ref,"id":key[3]}).scalar()
+                {"p":key[0],"i":key[1],"d":ref,"id":key[3]}).mappings().first()
             if old is not None:
-                if old!=digest: raise ValueError("changed immutable delivery")
+                if old["delivery_sha256"]!=digest: raise ValueError("changed immutable delivery")
+                # The same delivery may be recalculated when the matching closing quote arrives.
+                if old["result"] != result:
+                    conn.execute(text("""UPDATE scope3_market_internal.dividend_history_snapshots
+                      SET result=CAST(:result AS jsonb),dy_ttm=:dy,status=:status
+                      WHERE provider=:p AND isin=:i AND as_of=:d AND delivery_id=:id"""),
+                      {"result":json.dumps(result),"dy":result["dy_ttm"],"status":result["status"],
+                       "p":key[0],"i":key[1],"d":ref,"id":key[3]})
+                    counts["recalculated"]=counts.get("recalculated",0)+1
                 continue
             conn.execute(text("""INSERT INTO scope3_market_internal.dividend_history_snapshots
                 (provider,isin,as_of,delivery_id,delivery_sha256,ticker,asset_type,payload,result,dy_ttm,status)
