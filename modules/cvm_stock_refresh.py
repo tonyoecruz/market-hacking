@@ -92,6 +92,62 @@ def collect(year, as_of=None):
                "publication_allowed":False}
     return rows, summary
 
+def persist_snapshots(engine, rows, summary):
+    """Atomic, version-aware writes, with no public table access."""
+    from sqlalchemy import text
+    if engine.dialect.name != "postgresql" or not rows:
+        raise ValueError("nonempty PostgreSQL snapshot required")
+    if summary.get("records") != len(rows) or summary.get("publication_allowed") is not False:
+        raise ValueError("invalid summary")
+    if len({r["cnpj"] for r in rows}) != len(rows):
+        raise ValueError("duplicate CNPJ")
+    lookup = text("SELECT cnpj,reference_date,source,document_version,annual_base_version,payload FROM scope3_market_internal.cvm_stock_latest FOR UPDATE")
+    upsert = text("""
+        INSERT INTO scope3_market_internal.cvm_stock_latest AS old
+            (cnpj,reference_date,source,document_version,annual_base_version,payload)
+        VALUES (:cnpj,:ref,:source,:version,:base_version,CAST(:payload AS jsonb))
+        ON CONFLICT (cnpj) DO UPDATE SET reference_date=EXCLUDED.reference_date,
+            source=EXCLUDED.source,document_version=EXCLUDED.document_version,
+            annual_base_version=EXCLUDED.annual_base_version,payload=EXCLUDED.payload,fetched_at=now()
+        WHERE EXCLUDED.reference_date > old.reference_date
+          OR (EXCLUDED.reference_date = old.reference_date AND EXCLUDED.source = old.source
+              AND EXCLUDED.document_version >= old.document_version
+              AND EXCLUDED.annual_base_version >= old.annual_base_version
+              AND (EXCLUDED.document_version,EXCLUDED.annual_base_version) <>
+                  (old.document_version,old.annual_base_version))
+    """)
+    pending = []
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(731029453)"))
+        existing = {r["cnpj"]:r for r in conn.execute(lookup).mappings()}
+        for row in rows:
+            payload = row["payload"]
+            if row.get("publication_allowed") is not False or payload.get("publication_allowed") is not False or payload["indicators"].get("publication_allowed") is not False:
+                raise ValueError("publication must remain blocked")
+            ref = date.fromisoformat(row["reference_date"])
+            version, base_version = row["document_version"], row["annual_base_version"]
+            prov = payload["provenance"]
+            if (prov["primary_reference"],prov["primary_source"],prov["primary_version"],prov["annual_base_version"] or 0) != (row["reference_date"],row["source"],version,base_version):
+                raise ValueError("provenance mismatch")
+            old = existing.get(row["cnpj"])
+            if old and old["reference_date"] > ref:
+                continue
+            if old and old["reference_date"] == ref:
+                if old["source"] != row["source"]:
+                    raise ValueError("same-date source change requires review")
+                prev_version, prev_base = old["document_version"], old["annual_base_version"]
+                if version < prev_version or base_version < prev_base:
+                    continue
+                if (version,base_version) == (prev_version,prev_base):
+                    if old["payload"] != payload:
+                        raise ValueError("same-version CVM payload changed")
+                    continue
+            pending.append({"cnpj":row["cnpj"],"ref":ref,"source":row["source"],"version":version,
+                            "base_version":base_version,"payload":json.dumps(payload,ensure_ascii=False,allow_nan=False)})
+        for start in range(0,len(pending),200):
+            conn.execute(upsert,pending[start:start+200])
+    return len(pending)
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _, summary = collect(datetime.now(timezone.utc).year)
