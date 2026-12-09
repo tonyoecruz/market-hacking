@@ -118,9 +118,9 @@ def persist_snapshots(engine, rows, summary):
     if summary["source"] != source_url:
         raise ValueError("unexpected source")
     existing_sql = text("""
-        SELECT reference_date, document_version, payload
+        SELECT cnpj, reference_date, document_version, payload
         FROM scope3_market_internal.cvm_fii_latest
-        WHERE cnpj=:cnpj FOR UPDATE
+        FOR UPDATE
     """)
     insert_sql = text("""
         INSERT INTO scope3_market_internal.cvm_fii_latest AS old
@@ -137,19 +137,28 @@ def persist_snapshots(engine, rows, summary):
     with engine.begin() as conn:
         # Serialize writers including records that do not exist yet.
         conn.execute(text("SELECT pg_advisory_xact_lock(731029452)"))
+        existing_by_cnpj = {r["cnpj"]:r for r in conn.execute(existing_sql).mappings()}
+        pending = []
         for row in rows:
             if row.get("publication_allowed") is not False:
                 raise ValueError("publication must remain blocked")
             ref = date.fromisoformat(row["reference_date"])
             version = row["document_version"]
-            existing = conn.execute(existing_sql, {"cnpj":row["cnpj"]}).mappings().first()
+            existing = existing_by_cnpj.get(row["cnpj"])
             if existing and (existing["reference_date"],existing["document_version"]) == (ref,version):
                 if existing["payload"] != row:
                     raise ValueError("changed payload for same CVM revision")
                 continue
-            count += conn.execute(insert_sql, {"cnpj":row["cnpj"],"ref":ref,"version":version,
+            if existing and (existing["reference_date"],existing["document_version"]) > (ref,version):
+                continue
+            pending.append({"cnpj":row["cnpj"],"ref":ref,"version":version,
                        "delivery":date.fromisoformat(row["delivery_date"]),"source":source_url,
-                       "payload":json.dumps(row, ensure_ascii=False),"status":row["book_value_status"]}).rowcount
+                       "payload":json.dumps(row, ensure_ascii=False),"status":row["book_value_status"]})
+        # Batch bounded to avoid one network round trip per fund.
+        for start in range(0, len(pending), 200):
+            batch = pending[start:start+200]
+            conn.execute(insert_sql, batch)
+            count += len(batch)
     return count
 
 if __name__ == "__main__":
