@@ -54,3 +54,5 @@ jobs:
       - run: python -m unittest discover -s tests -p test_cvm_stock_persistence.py
 
       - run: python -m unittest discover -s tests -p test_b3_market_data.py
+
+      - run: python -m unittest discover -s tests -p test_dividend_yield_engine.py
