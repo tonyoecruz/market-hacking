@@ -1,44 +1,76 @@
 
 """
-Async Database Queries for Supabase
+SCOPE3 - Database Queries for Supabase
+User authentication, Google OAuth, wallets and assets.
 """
+
 from typing import Optional, List, Dict, Any
-from datetime import datetime, timedelta
-from .connection import get_supabase_client, get_supabase_admin_client
-from .models import User, UserCreate, Wallet, WalletCreate, Asset, AssetCreate, AssetUpdate
+from datetime import datetime, timedelta, timezone
+
+from .connection import (
+    get_supabase_client,
+    get_supabase_admin_client
+)
+
+from .models import (
+    User,
+    UserCreate,
+    Wallet,
+    WalletCreate,
+    Asset,
+    AssetCreate,
+    AssetUpdate
+)
+
 import bcrypt
 import logging
+import secrets
+import json
+
 
 logger = logging.getLogger(__name__)
 
 
+# ============================================
+# USER QUERIES
+# ============================================
+
 class UserQueries:
-    """User-related database operations"""
+    """User-related database operations."""
 
     @staticmethod
-    def create_user(user_data: UserCreate) -> tuple[bool, str]:
-        """
-        Create a new user
+    def create_user(
+        user_data: UserCreate
+    ) -> tuple[bool, str]:
 
-        Args:
-            user_data: UserCreate model with username, email, password
+        """Create a new user."""
 
-        Returns:
-            tuple: (success: bool, message: str)
-        """
         try:
             supabase = get_supabase_admin_client()
 
-            # Check if username already exists
-            existing_username = supabase.table('users').select('id').eq('username', user_data.username).execute()
+            # Check username
+            existing_username = (
+                supabase.table('users')
+                .select('id')
+                .eq('username', user_data.username)
+                .execute()
+            )
+
             if existing_username.data:
                 return False, "Nome de usuário já está em uso"
 
-            # Check if email already exists
-            existing_email = supabase.table('users').select('id').eq('email', user_data.email).execute()
+            # Check email
+            existing_email = (
+                supabase.table('users')
+                .select('id')
+                .eq('email', user_data.email)
+                .execute()
+            )
+
             if existing_email.data:
                 return False, "Email já está cadastrado"
 
+            # Validate bcrypt password length
             if len(user_data.password.encode("utf-8")) > 72:
                 return False, "A senha deve ter no máximo 72 bytes"
 
@@ -48,71 +80,95 @@ class UserQueries:
                 bcrypt.gensalt()
             ).decode('utf-8')
 
-            # Insert user (default plan: Free)
+            # Create user with default Free plan
             result = supabase.table('users').insert({
                 'username': user_data.username,
                 'email': user_data.email,
                 'password_hash': hashed_password,
                 'plan_name': 'Free',
-                'created_at': datetime.utcnow().isoformat()
+                'created_at': datetime.now(
+                    timezone.utc
+                ).isoformat()
             }).execute()
 
             return True, "Usuário criado com sucesso"
 
         except Exception as e:
+
             error_msg = str(e)
 
-            # Parse Supabase errors
             if 'duplicate key' in error_msg.lower():
+
                 if 'users_email_key' in error_msg:
                     return False, "Email já está cadastrado"
+
                 elif 'users_username_key' in error_msg:
                     return False, "Nome de usuário já está em uso"
+
                 else:
                     return False, "Usuário ou email já existe"
 
-            logger.error("Falha no cadastro de usuário", exc_info=False)
-            return False, "Não foi possível criar o usuário. Tente novamente."
+            logger.error(
+                "Falha no cadastro de usuário"
+            )
+
+            return False, (
+                "Não foi possível criar o usuário. "
+                "Tente novamente."
+            )
+
+
+    # ========================================
+    # STANDARD LOGIN
+    # ========================================
 
     @staticmethod
-    def verify_user(username_or_email: str, password: str) -> Optional[Dict[str, Any]]:
-        """
-        Verify user credentials (accepts username OR email)
+    def verify_user(
+        username_or_email: str,
+        password: str
+    ) -> Optional[Dict[str, Any]]:
 
-        Args:
-            username_or_email: Username or email
-            password: Plain text password
+        """Verify username/email and password."""
 
-        Returns:
-            User dict if valid, None otherwise
-        """
         try:
             supabase = get_supabase_admin_client()
 
-            # Exact filters: never interpolate user input into PostgREST expressions.
-            result = supabase.table('users').select('*').eq(
-                'username', username_or_email
-            ).execute()
+            if len(password.encode("utf-8")) > 72:
+                return None
 
+            # Find by username
+            result = (
+                supabase.table('users')
+                .select('*')
+                .eq('username', username_or_email)
+                .execute()
+            )
+
+            # Find by email
             if not result.data:
-                result = supabase.table('users').select('*').eq(
-                    'email', username_or_email
-                ).execute()
+
+                result = (
+                    supabase.table('users')
+                    .select('*')
+                    .eq('email', username_or_email)
+                    .execute()
+                )
 
             if len(result.data or []) != 1:
                 return None
 
             user = result.data[0]
 
-            # Check if user has password_hash (local auth)
-            if not user.get('password_hash'):
+            password_hash = user.get('password_hash')
+
+            if not password_hash:
                 return None
 
-            # Verify password
             if bcrypt.checkpw(
                 password.encode('utf-8'),
-                user['password_hash'].encode('utf-8')
+                password_hash.encode('utf-8')
             ):
+
                 return {
                     k: v for k, v in user.items()
                     if k != 'password_hash'
@@ -120,24 +176,42 @@ class UserQueries:
 
             return None
 
-        except Exception as e:
-            logger.error("Falha na verificação de credenciais")
+        except Exception:
+
+            logger.error(
+                "Falha na verificação de credenciais"
+            )
+
             return None
 
+
+    # ========================================
+    # GET AUTHENTICATED USER
+    # ========================================
+
     @staticmethod
-    def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
-        """Get user by ID"""
+    def get_user_by_id(
+        user_id: int
+    ) -> Optional[Dict[str, Any]]:
+
+        """Get user by ID."""
+
         try:
+
             if user_id is None:
                 return None
 
             supabase = get_supabase_admin_client()
 
-            result = supabase.table('users').select('*').eq(
-                'id', user_id
-            ).execute()
+            result = (
+                supabase.table('users')
+                .select('*')
+                .eq('id', user_id)
+                .execute()
+            )
 
             if result.data:
+
                 user = result.data[0]
 
                 if not user.get('plan_name'):
@@ -150,252 +224,504 @@ class UserQueries:
 
             return None
 
-        except Exception as e:
-            logger.error("Falha na consulta de usuário")
+        except Exception:
+
+            logger.error(
+                "Falha na consulta de usuário"
+            )
+
             return None
 
+
+    # ========================================
+    # SUBSCRIPTION PLAN
+    # ========================================
+
     @staticmethod
-    def update_user_plan(user_id, plan_name: str) -> bool:
-        """Update user's subscription plan"""
+    def update_user_plan(
+        user_id,
+        plan_name: str
+    ) -> bool:
+
+        """Update user's subscription plan."""
+
         try:
+
             supabase = get_supabase_client()
 
             if not supabase:
-                logger.error("[update_user_plan] No Supabase client available")
+
+                logger.error(
+                    "[update_user_plan] "
+                    "No Supabase client available"
+                )
+
                 return False
 
             logger.info(
-                f"[update_user_plan] Attempting: "
-                f"user_id={user_id} "
-                f"(type={type(user_id).__name__}) "
-                f"-> plan '{plan_name}'"
+                "[update_user_plan] "
+                "Attempting plan update"
             )
 
-            # First verify the user exists and check current columns
-            verify = supabase.table('users').select('*').eq(
-                'id', user_id
-            ).execute()
+            # Verify user exists
+            verify = (
+                supabase.table('users')
+                .select('*')
+                .eq('id', user_id)
+                .execute()
+            )
 
             if not verify.data:
+
                 logger.error(
-                    f"[update_user_plan] User {user_id} NOT FOUND in Supabase"
+                    "[update_user_plan] User not found"
                 )
+
                 return False
 
             current_user = verify.data[0]
-            current_cols = list(current_user.keys())
 
-            logger.info(
-                f"[update_user_plan] User {user_id} found. "
-                f"Current plan='{current_user.get('plan_name', 'N/A')}'. "
-                f"Columns: {current_cols}"
-            )
+            if 'plan_name' not in current_user:
 
-            # Check if plan_name column exists
-            if 'plan_name' not in current_cols:
                 logger.error(
-                    "[update_user_plan] COLUMN 'plan_name' "
-                    "DOES NOT EXIST in users table!"
+                    "[update_user_plan] "
+                    "Column plan_name not found"
                 )
+
                 return False
 
-            # Try standard update
+            # Standard update
             try:
-                result = supabase.table('users').update({
-                    'plan_name': plan_name
-                }).eq('id', user_id).execute()
 
-                updated = result.data if result.data else []
+                result = (
+                    supabase.table('users')
+                    .update({
+                        'plan_name': plan_name
+                    })
+                    .eq('id', user_id)
+                    .execute()
+                )
 
-                if updated:
+                if result.data:
+
                     logger.info(
-                        f"[update_user_plan] SUCCESS: "
-                        f"user {user_id} -> plan '{plan_name}'"
+                        "[update_user_plan] SUCCESS"
                     )
+
                     return True
 
                 logger.warning(
-                    "[update_user_plan] Update returned 0 rows (RLS?)."
+                    "[update_user_plan] "
+                    "Update returned zero rows"
                 )
 
-            except Exception as update_err:
+            except Exception:
+
                 logger.error(
-                    "[update_user_plan] UPDATE threw exception"
+                    "[update_user_plan] UPDATE failed"
                 )
 
-                # Try direct SQL via RPC as last resort
+                # Preserve existing RPC fallback
                 try:
-                    logger.info(
-                        "[update_user_plan] Trying direct SQL via rpc..."
-                    )
 
-                    rpc_result = supabase.rpc('update_user_plan', {
-                        'p_user_id': user_id,
-                        'p_plan_name': plan_name
-                    }).execute()
+                    rpc_result = supabase.rpc(
+                        'update_user_plan',
+                        {
+                            'p_user_id': user_id,
+                            'p_plan_name': plan_name
+                        }
+                    ).execute()
 
                     if rpc_result.data:
+
                         logger.info(
-                            f"[update_user_plan] SUCCESS via RPC: "
-                            f"user {user_id} -> plan '{plan_name}'"
+                            "[update_user_plan] "
+                            "SUCCESS via RPC"
                         )
+
                         return True
 
-                except Exception as rpc_err:
+                except Exception:
+
                     logger.warning(
-                        "[update_user_plan] RPC not available"
+                        "[update_user_plan] "
+                        "RPC not available"
                     )
 
             return False
 
-        except Exception as e:
+        except Exception:
+
             logger.error(
-                f"[update_user_plan] EXCEPTION for user {user_id}"
+                "[update_user_plan] EXCEPTION"
             )
+
             return False
 
+
+    # ========================================
+    # GOOGLE OAUTH
+    # ========================================
+
     @staticmethod
-    def login_google_user(email: str, google_id: str) -> Optional[Dict[str, Any]]:
-        """
-        Login or create user via Google OAuth
+    def login_google_user(
+        email: str,
+        google_id: str
+    ) -> Optional[Dict[str, Any]]:
 
-        Args:
-            email: Google email
-            google_id: Google user ID
-
-        Returns:
-            User dict
         """
+        Login or create a Google OAuth user.
+
+        This function must only be called after
+        successful Google identity verification
+        in routes/auth.py.
+
+        SECURITY:
+        - Uses server-side privileged client.
+        - Identifies users by Google subject ID.
+        - Does not automatically link local accounts.
+        - Never returns password hashes.
+        - Preserves existing subscription plans.
+        """
+
         try:
-            supabase = get_supabase_client()
 
-            # Check if user exists
-            result = supabase.table('users').select('*').eq(
-                'google_id', google_id
-            ).execute()
+            # Validate input
+            if not isinstance(email, str):
+                return None
+
+            if not isinstance(google_id, str):
+                return None
+
+            email = email.strip()
+            google_id = google_id.strip()
+
+            if not email or '@' not in email:
+                return None
+
+            if not google_id:
+                return None
+
+            if len(email) > 254:
+                return None
+
+            if len(google_id) > 255:
+                return None
+
+            # Privileged backend connection
+            supabase = get_supabase_admin_client()
+
+            # ====================================
+            # 1. Find existing Google account
+            # ====================================
+
+            result = (
+                supabase.table('users')
+                .select('*')
+                .eq('google_id', google_id)
+                .execute()
+            )
+
+            if len(result.data or []) > 1:
+
+                logger.error(
+                    "Google OAuth: duplicate identity"
+                )
+
+                return None
 
             if result.data:
-                return result.data[0]
 
-            # Create new user (default plan: Free)
-            username = email.split('@')[0]
+                user = result.data[0]
+
+                if not user.get('plan_name'):
+                    user['plan_name'] = 'Free'
+
+                logger.info(
+                    "Google OAuth: existing user authenticated"
+                )
+
+                return {
+                    k: v for k, v in user.items()
+                    if k != 'password_hash'
+                }
+
+            # ====================================
+            # 2. Check existing email
+            # ====================================
+
+            existing_email = (
+                supabase.table('users')
+                .select('id, google_id')
+                .eq('email', email)
+                .execute()
+            )
+
+            if not existing_email.data:
+
+                existing_email = (
+                    supabase.table('users')
+                    .select('id, google_id')
+                    .eq('email', email.lower())
+                    .execute()
+                )
+
+            if existing_email.data:
+
+                # Do not automatically link existing accounts.
+                # Account linking requires authenticated approval.
+
+                logger.warning(
+                    "Google OAuth: account linking required"
+                )
+
+                return None
+
+            # ====================================
+            # 3. Generate unique username
+            # ====================================
+
+            base_username = email.split('@')[0][:40]
+
+            username = base_username
+
+            for attempt in range(10):
+
+                existing_username = (
+                    supabase.table('users')
+                    .select('id')
+                    .eq('username', username)
+                    .execute()
+                )
+
+                if not existing_username.data:
+                    break
+
+                username = (
+                    base_username
+                    + "_"
+                    + secrets.token_hex(4)
+                )
+
+            else:
+
+                logger.error(
+                    "Google OAuth: username generation failed"
+                )
+
+                return None
+
+            # ====================================
+            # 4. Create new Google account
+            # ====================================
 
             result = supabase.table('users').insert({
+
                 'username': username,
-                'email': email,
+
+                'email': email.lower(),
+
                 'google_id': google_id,
+
                 'plan_name': 'Free',
-                'created_at': datetime.utcnow().isoformat()
+
+                'created_at': datetime.now(
+                    timezone.utc
+                ).isoformat()
+
             }).execute()
 
-            return result.data[0] if result.data else None
+            if not result.data:
 
-        except Exception as e:
-            logger.error("Error with Google login")
+                logger.error(
+                    "Google OAuth: user creation returned no data"
+                )
+
+                return None
+
+            user = result.data[0]
+
+            logger.info(
+                "Google OAuth: new user created successfully"
+            )
+
+            return {
+                k: v for k, v in user.items()
+                if k != 'password_hash'
+            }
+
+        except Exception as exc:
+
+            error_code = getattr(
+                exc,
+                "code",
+                "unknown"
+            )
+
+            logger.error(
+                "Google OAuth database failure: "
+                "type=%s code=%s",
+                type(exc).__name__,
+                error_code
+            )
+
             return None
 
 
+# ============================================
+# WALLET QUERIES
+# ============================================
+
 class WalletQueries:
-    """Wallet-related database operations"""
+    """Wallet-related database operations."""
 
     @staticmethod
-    def get_wallets(user_id: int) -> List[Dict[str, Any]]:
-        """Get all wallets for a user"""
+    def get_wallets(
+        user_id: int
+    ) -> List[Dict[str, Any]]:
+
+        """Get all wallets for a user."""
+
         try:
+
             supabase = get_supabase_client()
 
-            result = supabase.table('wallets').select('*').eq(
-                'user_id', user_id
-            ).execute()
+            result = (
+                supabase.table('wallets')
+                .select('*')
+                .eq('user_id', user_id)
+                .execute()
+            )
 
             return result.data if result.data else []
 
         except Exception as e:
+
             print(f"Error getting wallets: {e}")
+
             return []
 
+
     @staticmethod
-    def create_wallet(user_id: int, name: str) -> tuple[bool, str]:
-        """Create a new wallet"""
+    def create_wallet(
+        user_id: int,
+        name: str
+    ) -> tuple[bool, str]:
+
+        """Create a new wallet."""
+
         try:
+
             supabase = get_supabase_client()
 
             result = supabase.table('wallets').insert({
+
                 'user_id': user_id,
+
                 'name': name,
-                'created_at': datetime.utcnow().isoformat()
+
+                'created_at': datetime.now(
+                    timezone.utc
+                ).isoformat()
+
             }).execute()
 
             return True, "Carteira criada com sucesso"
 
         except Exception as e:
-            return False, f"Erro ao criar carteira: {str(e)}"
+
+            return False, (
+                f"Erro ao criar carteira: {str(e)}"
+            )
+
 
     @staticmethod
-    def delete_wallet(user_id: int, wallet_id: int) -> tuple[bool, str]:
-        """Delete a wallet and all its assets"""
+    def delete_wallet(
+        user_id: int,
+        wallet_id: int
+    ) -> tuple[bool, str]:
+
+        """Delete a wallet and all its assets."""
+
         try:
+
             supabase = get_supabase_client()
 
-            # Verify wallet belongs to user
-            wallet = supabase.table('wallets').select('id').eq(
-                'id', wallet_id
-            ).eq('user_id', user_id).execute()
+            # Verify wallet ownership
+            wallet = (
+                supabase.table('wallets')
+                .select('id')
+                .eq('id', wallet_id)
+                .eq('user_id', user_id)
+                .execute()
+            )
 
             if not wallet.data:
+
                 return False, "Carteira nao encontrada"
 
-            # Delete all assets in this wallet first
+            # Delete wallet assets
             supabase.table('assets').delete().eq(
                 'wallet_id', wallet_id
             ).execute()
 
-            # Delete the wallet itself
+            # Delete wallet
             supabase.table('wallets').delete().eq(
                 'id', wallet_id
-            ).eq('user_id', user_id).execute()
+            ).eq(
+                'user_id', user_id
+            ).execute()
 
             return True, "Carteira excluida com sucesso"
 
         except Exception as e:
-            return False, f"Erro ao excluir carteira: {str(e)}"
 
+            return False, (
+                f"Erro ao excluir carteira: {str(e)}"
+            )
+
+
+# ============================================
+# ASSET QUERIES
+# ============================================
 
 class AssetQueries:
-    """Asset-related database operations"""
+    """Asset-related database operations."""
 
     @staticmethod
     def get_portfolio(
         user_id: int,
         wallet_id: Optional[int] = None
     ) -> List[Dict[str, Any]]:
-        """
-        Get user's portfolio
 
-        Args:
-            user_id: User ID
-            wallet_id: Optional wallet ID to filter
+        """Get user's portfolio."""
 
-        Returns:
-            List of assets with wallet info
-        """
         try:
+
             supabase = get_supabase_client()
 
             query = supabase.table('assets').select(
                 '*, wallets!inner(user_id, name)'
-            ).eq('wallets.user_id', user_id)
+            ).eq(
+                'wallets.user_id', user_id
+            )
 
             if wallet_id:
-                query = query.eq('wallet_id', wallet_id)
+
+                query = query.eq(
+                    'wallet_id', wallet_id
+                )
 
             result = query.execute()
 
             return result.data if result.data else []
 
         except Exception as e:
+
             print(f"Error getting portfolio: {e}")
+
             return []
+
 
     @staticmethod
     def add_to_wallet(
@@ -406,76 +732,152 @@ class AssetQueries:
         wallet_id: int,
         metadata: Dict[str, Any] = None
     ) -> tuple[bool, str]:
-        """Add or update asset in wallet"""
+
+        """Add or update asset in wallet."""
+
         try:
+
             supabase = get_supabase_client()
 
-            # Check if asset already exists
-            result = supabase.table('assets').select('*').eq(
-                'wallet_id', wallet_id
-            ).eq('ticker', ticker).execute()
+            # Verify wallet ownership before modification
+            wallet = (
+                supabase.table('wallets')
+                .select('id')
+                .eq('id', wallet_id)
+                .eq('user_id', user_id)
+                .execute()
+            )
+
+            if not wallet.data:
+                return False, "Carteira não encontrada"
+
+            ticker = ticker.strip().upper()
+
+            # Check existing asset
+            result = (
+                supabase.table('assets')
+                .select('*')
+                .eq('wallet_id', wallet_id)
+                .eq('ticker', ticker)
+                .execute()
+            )
 
             if result.data:
-                # Update existing asset (average price calculation)
+
                 existing = result.data[0]
 
-                old_qty = float(existing['quantity'])
-                old_price = float(existing['avg_price'])
+                old_qty = float(
+                    existing['quantity']
+                )
+
+                old_price = float(
+                    existing['avg_price']
+                )
 
                 new_qty = old_qty + quantity
 
+                if new_qty <= 0:
+
+                    return False, "Quantidade inválida"
+
                 new_avg_price = (
-                    (old_qty * old_price) + (quantity * price)
+
+                    (old_qty * old_price)
+                    + (quantity * price)
+
                 ) / new_qty
 
                 update_data = {
+
                     'quantity': new_qty,
+
                     'avg_price': new_avg_price,
-                    'updated_at': datetime.utcnow().isoformat()
+
+                    'updated_at': datetime.now(
+                        timezone.utc
+                    ).isoformat()
+
                 }
 
-                # Merge metadata if provided
+                # Merge asset metadata
                 if metadata:
-                    existing_meta = existing.get('metadata') or {}
+
+                    existing_meta = (
+                        existing.get('metadata') or {}
+                    )
 
                     if isinstance(existing_meta, str):
-                        import json
 
                         try:
-                            existing_meta = json.loads(existing_meta)
-                        except:
+
+                            existing_meta = json.loads(
+                                existing_meta
+                            )
+
+                        except Exception:
+
                             existing_meta = {}
 
-                    # Merge new metadata on top of existing
+                    if not isinstance(existing_meta, dict):
+
+                        existing_meta = {}
+
                     existing_meta.update(metadata)
+
                     update_data['metadata'] = existing_meta
 
                 supabase.table('assets').update(
                     update_data
-                ).eq('id', existing['id']).execute()
+                ).eq(
+                    'id', existing['id']
+                ).eq(
+                    'wallet_id', wallet_id
+                ).execute()
 
-                return True, f"{ticker} atualizado na carteira"
+                return True, (
+                    f"{ticker} atualizado na carteira"
+                )
 
             else:
-                # Insert new asset
+
                 data = {
+
                     'wallet_id': wallet_id,
-                    'ticker': ticker.upper(),
+
+                    'ticker': ticker,
+
                     'quantity': quantity,
+
                     'avg_price': price,
-                    'created_at': datetime.utcnow().isoformat(),
-                    'updated_at': datetime.utcnow().isoformat()
+
+                    'created_at': datetime.now(
+                        timezone.utc
+                    ).isoformat(),
+
+                    'updated_at': datetime.now(
+                        timezone.utc
+                    ).isoformat()
+
                 }
 
                 if metadata:
+
                     data['metadata'] = metadata
 
-                supabase.table('assets').insert(data).execute()
+                supabase.table('assets').insert(
+                    data
+                ).execute()
 
-                return True, f"{ticker} adicionado à carteira"
+                return True, (
+                    f"{ticker} adicionado à carteira"
+                )
 
         except Exception as e:
-            return False, f"Erro ao adicionar ativo: {str(e)}"
+
+            return False, (
+                f"Erro ao adicionar ativo: {str(e)}"
+            )
+
 
     @staticmethod
     def update_asset(
@@ -484,50 +886,72 @@ class AssetQueries:
         quantity: float,
         price: float
     ) -> tuple[bool, str]:
-        """Update asset in wallet"""
+
+        """Update asset in wallet."""
+
         try:
+
             supabase = get_supabase_client()
 
-            # Find asset
             result = supabase.table('assets').select(
                 '*, wallets!inner(user_id)'
-            ).eq('wallets.user_id', user_id).eq(
+            ).eq(
+                'wallets.user_id', user_id
+            ).eq(
                 'ticker', ticker
             ).execute()
 
             if not result.data:
+
                 return False, "Ativo não encontrado"
 
             asset = result.data[0]
 
             supabase.table('assets').update({
+
                 'quantity': quantity,
+
                 'avg_price': price,
-                'updated_at': datetime.utcnow().isoformat()
-            }).eq('id', asset['id']).execute()
+
+                'updated_at': datetime.now(
+                    timezone.utc
+                ).isoformat()
+
+            }).eq(
+                'id', asset['id']
+            ).execute()
 
             return True, f"{ticker} atualizado"
 
         except Exception as e:
-            return False, f"Erro ao atualizar ativo: {str(e)}"
+
+            return False, (
+                f"Erro ao atualizar ativo: {str(e)}"
+            )
+
 
     @staticmethod
     def remove_asset(
         user_id: int,
         ticker: str
     ) -> tuple[bool, str]:
-        """Remove asset from wallet"""
+
+        """Remove asset from wallet."""
+
         try:
+
             supabase = get_supabase_client()
 
-            # Find and delete asset
             result = supabase.table('assets').select(
                 '*, wallets!inner(user_id)'
-            ).eq('wallets.user_id', user_id).eq(
+            ).eq(
+                'wallets.user_id', user_id
+            ).eq(
                 'ticker', ticker
             ).execute()
 
             if not result.data:
+
                 return False, "Ativo não encontrado"
 
             asset = result.data[0]
@@ -536,7 +960,12 @@ class AssetQueries:
                 'id', asset['id']
             ).execute()
 
-            return True, f"{ticker} removido da carteira"
+            return True, (
+                f"{ticker} removido da carteira"
+            )
 
         except Exception as e:
-            return False, f"Erro ao remover ativo: {str(e)}"
+
+            return False, (
+                f"Erro ao remover ativo: {str(e)}"
+            )
