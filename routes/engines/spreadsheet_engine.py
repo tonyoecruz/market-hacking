@@ -5,6 +5,7 @@ Reproduces the EXACT ranking logic from the Excel spreadsheet
 (Fundamentos Ações - V1.xlsm).
 
 Algorithm:
+  0. Exclude rows with missing/nonfinite active criteria or nonpositive reciprocal inputs.
   1. For each criterion, transform the raw value:
      - "Maior" (higher is better): use raw value; NaN/null → 0
      - "Menor" (lower is better): use 1/value; NaN/null/zero/negative → 0
@@ -372,8 +373,25 @@ def apply_spreadsheet_mode(
     if df_universe.empty:
         return df_universe, ["Nenhum ativo no universo após filtros"], 0, None
 
-    # 4. Compute scores
+    # 4. Exclude incomplete criteria before ranking. Missing is not zero.
     criteria = preset["criteria"]
+    valid = pd.Series(True, index=df_universe.index)
+    for col, lower, weight in criteria:
+        if col not in df_universe.columns:
+            valid &= False
+            continue
+        values = pd.to_numeric(df_universe[col], errors="coerce")
+        valid &= values.notna() & np.isfinite(values)
+        if lower:
+            valid &= values > 0
+    removed = int((~valid).sum())
+    df_universe = df_universe.loc[valid].copy()
+    universe_size = len(df_universe)
+    if removed:
+        caveats.append(f"{removed} ativos excluídos por indicadores ausentes ou inválidos")
+    if df_universe.empty:
+        return df_universe, caveats + ["Nenhum ativo com critérios completos"], 0, None
+
     df_scored = _compute(df_universe, criteria, strategy)
 
     # 5. Sort by score ASC (lowest = best) — stable mergesort
