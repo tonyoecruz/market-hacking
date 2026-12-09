@@ -22,6 +22,8 @@ jobs:
       - run: python -m unittest discover -s tests -p test_cvm_fii_refresh.py
       - name: Live CVM FII source integration (read only)
         run: python -m modules.cvm_fii_refresh
+      - name: Read-only BRAPI dividend demo capability probe (no token)
+        run: python -m modules.brapi_dividend_probe
 
   fii-persistence-tests:
     runs-on: ubuntu-latest
