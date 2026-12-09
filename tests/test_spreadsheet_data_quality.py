@@ -30,5 +30,46 @@ class RankingQualityTests(unittest.TestCase):
         self.assertEqual(size, 0)
         self.assertTrue(ranked.empty)
 
+class OtherEngineQualityTests(unittest.TestCase):
+    def test_signed_drawdown_remains_rankable(self):
+        df = pd.DataFrame({"ticker": ["DEEP", "SMALL", "ZERO", "MISSING"],
+                           "market": ["BR"] * 4, "pl": [8] * 4, "pvp": [1] * 4,
+                           "queda_maximo": [-35, -10, 0, None],
+                           "liquidezmediadiaria": [1000000] * 4})
+        ranked, _, size, _ = apply_spreadsheet_mode(df, "baratas")
+        self.assertEqual(size, 3)
+        self.assertEqual(ranked.ticker.tolist(), ["DEEP", "SMALL", "ZERO"])
+
+    def test_net_cash_is_not_missing(self):
+        df = pd.DataFrame({"ticker": ["CASH", "DEBT", "MISSING"],
+                           "market": ["BR"] * 3, "div_pat": [-.2, .2, None],
+                           "liq_corrente": [2] * 3, "cagr_lucros": [.1] * 3,
+                           "liquidezmediadiaria": [1000000] * 3})
+        ranked, _, size, _ = apply_spreadsheet_mode(df, "solidas")
+        self.assertEqual(size, 2)
+        self.assertEqual(ranked.ticker.tolist(), ["CASH", "DEBT"])
+
+    def test_graham_rejects_negative_inputs(self):
+        from routes.engines.teorico_engine import apply_teorico_mode
+        df = pd.DataFrame({"ticker": ["GOOD", "BAD", "INF"], "price": [10] * 3,
+                           "pl": [5] * 3, "pvp": [1] * 3,
+                           "lpa": [2, -2, float("inf")], "vpa": [10, -10, 10],
+                           "roe": [.2] * 3, "liquidezmediadiaria": [1000000] * 3})
+        ranked, _, _ = apply_teorico_mode(df, "graham")
+        self.assertEqual(ranked.ticker.tolist(), ["GOOD"])
+
+    def test_fiis_reject_invalid_core_inputs(self):
+        from routes.engines.fiis_engine import apply_fiis_strategy
+        df = pd.DataFrame({"ticker": ["GOOD", "ZERO", "MISSING", "INF"],
+                           "price": [100] * 4, "dy": [.1] * 4,
+                           "pvp": [.9, 0, None, float("inf")],
+                           "liquidezmediadiaria": [2000000] * 4})
+        for strategy in ("renda_constante", "desconto_patrimonial", "bazin_fii",
+                         "magic_fii", "qualidade_premium"):
+            with self.subTest(strategy=strategy):
+                ranked, _, notes = apply_fiis_strategy(df, strategy)
+                self.assertEqual(ranked.ticker.tolist(), ["GOOD"])
+                self.assertTrue(any("excluídos" in note for note in notes))
+
 if __name__ == "__main__":
     unittest.main()
