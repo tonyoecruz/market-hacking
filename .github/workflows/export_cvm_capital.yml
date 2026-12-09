@@ -1,0 +1,194 @@
+
+name: SCOPE3 - Export CVM Share Capital
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope3-cvm-capital
+  cancel-in-progress: false
+
+jobs:
+  export-capital:
+    name: Export Official Share Capital
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install requests
+
+      - name: Export CVM share capital
+        run: |
+          python -u - <<'PY'
+          import csv
+          import json
+          import logging
+
+          from pathlib import Path
+          from datetime import datetime, timezone
+          from collections import Counter
+          from modules.cvm_extractor import (
+              open_archive,
+              read_csv_rows
+          )
+
+          logging.basicConfig(
+              level=logging.INFO,
+              format="%(levelname)s:%(message)s"
+          )
+
+          year = datetime.now(timezone.utc).year
+
+          output = Path("cvm_capital_export")
+          output.mkdir(exist_ok=True)
+
+          sources = [
+              ("itr", year),
+              ("dfp", year - 1)
+          ]
+
+          required = {
+              "CNPJ_CIA",
+              "DT_REFER",
+              "VERSAO",
+              "DENOM_CIA",
+              "QT_ACAO_ORDIN_CAP_INTEGR",
+              "QT_ACAO_PREF_CAP_INTEGR",
+              "QT_ACAO_TOTAL_CAP_INTEGR",
+              "QT_ACAO_ORDIN_TESOURO",
+              "QT_ACAO_PREF_TESOURO",
+              "QT_ACAO_TOTAL_TESOURO"
+          }
+
+          summary = {}
+
+          for source, reference_year in sources:
+
+              filename = (
+                  f"{source}_capital_"
+                  f"{reference_year}.csv"
+              )
+
+              with open_archive(
+                  source,
+                  reference_year
+              ) as archive:
+
+                  members = [
+                      name
+                      for name in archive.namelist()
+                      if "_composicao_capital_"
+                      in name.lower()
+                      and name.lower().endswith(".csv")
+                  ]
+
+                  if len(members) != 1:
+                      raise RuntimeError(
+                          f"Unexpected capital files: {members}"
+                      )
+
+                  rows = list(
+                      read_csv_rows(
+                          archive,
+                          members[0]
+                      )
+                  )
+
+              if not rows:
+                  raise RuntimeError(
+                      f"Empty capital dataset: {source}"
+                  )
+
+              columns = list(rows[0].keys())
+
+              missing = required - set(columns)
+
+              if missing:
+                  raise RuntimeError(
+                      f"Missing fields: {sorted(missing)}"
+                  )
+
+              with (output / filename).open(
+                  "w",
+                  encoding="utf-8",
+                  newline=""
+              ) as file:
+
+                  writer = csv.DictWriter(
+                      file,
+                      fieldnames=columns
+                  )
+
+                  writer.writeheader()
+                  writer.writerows(rows)
+
+              companies = {
+                  row["CNPJ_CIA"]
+                  for row in rows
+                  if row.get("CNPJ_CIA")
+              }
+
+              references = Counter(
+                  row["DT_REFER"]
+                  for row in rows
+                  if row.get("DT_REFER")
+              )
+
+              summary[source] = {
+                  "file": filename,
+                  "year": reference_year,
+                  "records": len(rows),
+                  "companies": len(companies),
+                  "reference_dates": dict(references),
+                  "original_columns": columns
+              }
+
+              print(
+                  "[CVM CAPITAL]",
+                  json.dumps(
+                      summary[source],
+                      ensure_ascii=False,
+                      indent=2
+                  )
+              )
+
+          summary["database_writes"] = 0
+
+          summary["exported_at"] = datetime.now(
+              timezone.utc
+          ).isoformat()
+
+          (output / "summary.json").write_text(
+              json.dumps(
+                  summary,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          print("[CVM CAPITAL EXPORT] SUCCESS")
+          PY
+
+      - name: Upload capital dataset
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope3-cvm-capital
+          path: cvm_capital_export/
+          retention-days: 1
+          if-no-files-found: error
