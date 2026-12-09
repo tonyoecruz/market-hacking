@@ -30,23 +30,23 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: |
-          python -m pip install requests
+        run: python -m pip install requests
 
       - name: Validate Python syntax
         run: |
           python -m py_compile modules/cvm_extractor.py
           python -m py_compile modules/cvm_fundamentals.py
           python -m py_compile modules/cvm_indicators.py
+          python -m py_compile modules/cvm_accounting_audit.py
 
       - name: Test CVM official data sources
-        run: |
-          python -u -m modules.cvm_extractor
+        run: python -u -m modules.cvm_extractor
 
       - name: Test CVM Fundamental Engine
-        run: |
-          python -u -m modules.cvm_fundamentals
+        run: python -u -m modules.cvm_fundamentals
 
       - name: Test CVM Financial Indicators Engine
-        run: |
-          python -u -m modules.cvm_indicators
+        run: python -u -m modules.cvm_indicators
+
+      - name: Audit CVM Accounting Structure
+        run: python -u -m modules.cvm_accounting_audit
