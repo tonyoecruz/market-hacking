@@ -3,41 +3,41 @@
 # Optimized for production deployment on Render.com
 
 # Core Framework
-fastapi
-uvicorn[standard]
-python-multipart
-jinja2
-aiofiles
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+jinja2==3.1.6
+aiofiles==25.1.0
 
-# Database & Auth
-supabase
-python-jose[cryptography]
-passlib[bcrypt]
-python-dotenv
-pydantic
-email-validator
+# Authentication
+supabase==2.34.1
+python-jose[cryptography]==3.5.0
+passlib[bcrypt]==1.9.6
+python-dotenv==1.2.4
+pydantic==2.14.4
+email-validator==2.4.0
 
-# SQLAlchemy & Database
-sqlalchemy>=2.0.0
-psycopg2-binary>=2.9.0
+# Database
+sqlalchemy>=2.0.0,<2.1.0
+psycopg2-binary==2.9.13
 
-# Background Scheduler
-apscheduler>=3.10.0
+# Scheduler
+apscheduler==3.11.3
 
-# HTTP & Data
-httpx
-requests
-pandas
-numpy
+# Data Processing
+httpx==0.28.1
+requests==2.34.2
+pandas==3.1.2
+numpy==2.5.5
 
-# Financial Data
-yfinance
-beautifulsoup4
-lxml
+# Market Data
+yfinance==1.8.0
+beautifulsoup4==4.15.0
+lxml==6.2.1
 
-# AI & Charts
-google-generativeai
-plotly
+# AI and Visualization
+google-generativeai==0.8.6
+plotly==7.2.0
 
-# Text-to-Speech
-edge-tts
+# Text to Speech
+edge-tts==7.4.2
