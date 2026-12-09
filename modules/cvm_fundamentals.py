@@ -282,8 +282,14 @@ def calculate_ttm(metric, reference, quarterly, annual):
 def build_company_fundamentals(year):
     annual = load_financial_statements('dfp', year-1)
     quarterly = load_financial_statements('itr', year)
-    documents = dict(annual)
-    documents.update(quarterly)
+    return build_company_fundamentals_from_documents(annual, quarterly)
+
+
+def build_company_fundamentals_from_documents(annual, quarterly):
+    """Use supplied consolidated documents without downloading them again."""
+    documents = dict(quarterly)
+    # Annual report is authoritative at the same reference date.
+    documents.update(annual)
     latest = {}
     for cnpj, reference in documents:
         latest[cnpj] = max(reference, latest.get(cnpj, reference))
