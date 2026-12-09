@@ -493,6 +493,114 @@ def get_stock_details(ticker):
 
 from modules.statusinvest_extractor import get_br_stocks_statusinvest, get_br_fiis_statusinvest
 
+# ==============================================================================
+# BRAPI - COLETA SEPARADA DE COTACOES (SEM GRAVACAO)
+# ==============================================================================
+
+def get_brapi_market_snapshot(asset_type):
+    """Return discovery data only. Bulk prices lack verified quote timestamps."""
+    from modules.brapi_extractor import (
+        get_br_stocks_brapi, get_br_fiis_brapi, get_br_etfs_brapi
+    )
+    collectors = {
+        'stocks': get_br_stocks_brapi,
+        'fiis': get_br_fiis_brapi,
+        'etfs': get_br_etfs_brapi,
+    }
+    if asset_type not in collectors:
+        raise ValueError('Invalid BRAPI asset type')
+    return collectors[asset_type]()
+
+
+def get_verified_br_quotes(tickers, *, max_requests=10):
+    """Fetch individual BRL quotes with provider timestamps, without DB writes.
+
+    The caller must supply tickers already matched to the correct asset class.
+    The per-call budget is NOT a monthly quota or a scheduling policy.
+    A provider failure stops the batch, preserving any valid quotes in memory.
+    """
+    from modules.brapi_extractor import get_quote_brapi, BrapiError
+    from datetime import datetime, timezone
+    import re
+    import math
+
+    if isinstance(max_requests, bool) or not isinstance(max_requests, int) or not 1 <= max_requests <= 20:
+        raise ValueError('max_requests must be between 1 and 20')
+    if isinstance(tickers, str):
+        raise TypeError('Pass a sequence of tickers, not a string')
+    symbols = []
+    for ticker in tickers:
+        if not isinstance(ticker, str):
+            continue
+        symbol = ticker.strip().upper()
+        if re.fullmatch(r'[A-Z0-9]{1,20}', symbol) and symbol not in symbols:
+            symbols.append(symbol)
+    selected = symbols[:max_requests]
+    rows = []
+    attempted = 0
+    failure = None
+    for ticker in selected:
+        attempted += 1
+        try:
+            quote = get_quote_brapi(ticker)
+        except BrapiError as exc:
+            failure = type(exc).__name__
+            logger.warning('[BRAPI] Quote batch stopped: %s', failure)
+            break
+        try:
+            price = float(quote['price'])
+            as_of = pd.Timestamp(quote['price_as_of'])
+            fetched = pd.Timestamp(quote['price_fetched_at'])
+            valid = (
+                quote.get('ticker') == ticker
+                and quote.get('market') == 'BR'
+                and quote.get('currency') == 'BRL'
+                and quote.get('price_source') == 'BRAPI_QUOTE'
+                and quote.get('price_timestamp_verified') is True
+                and math.isfinite(price) and price > 0
+                and pd.notna(as_of) and pd.notna(fetched)
+                and as_of.tzinfo is not None and fetched.tzinfo is not None
+                and as_of <= fetched <= datetime.now(timezone.utc)
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            valid = False
+        if not valid:
+            logger.warning('[BRAPI] Rejected unverified quote for %s', ticker)
+            continue
+        # Do not pass fundamentals or intraday volume to legacy savers.
+        rows.append({
+            'ticker': ticker, 'market': 'BR', 'currency': 'BRL',
+            'price': price, 'price_source': 'BRAPI_QUOTE',
+            'price_as_of': as_of, 'price_fetched_at': fetched,
+            'price_timestamp_verified': True,
+        })
+    result = pd.DataFrame(rows, columns=[
+        'ticker', 'market', 'currency', 'price', 'price_source',
+        'price_as_of', 'price_fetched_at', 'price_timestamp_verified',
+    ])
+    result.attrs.update(requested=len(symbols), attempted=attempted,
+                        valid=len(rows), failure=failure,
+                        status=('SUCCESS' if symbols and len(rows) == len(symbols)
+                                else 'PARTIAL' if rows else 'ERROR'))
+    logger.info('[BRAPI] Individual quotes: %s', result.attrs)
+    return result
+
+
+def test_brapi_data_utils():
+    """Read-only smoke test. Never called automatically by the application."""
+    result = {}
+    for asset_type in ('stocks', 'fiis', 'etfs'):
+        try:
+            snapshot = get_brapi_market_snapshot(asset_type)
+            result[asset_type] = {'records': len(snapshot)}
+        except Exception as exc:
+            result[asset_type] = {'error': type(exc).__name__}
+    quotes = get_verified_br_quotes(['PETR4', 'MXRF11', 'BOVA11'], max_requests=3)
+    result['quotes'] = dict(quotes.attrs)
+    result['quote_rows'] = quotes.to_dict('records')
+    return result
+
+
 def get_data_acoes():
     """
     Busca dados de ações brasileiras do Status Invest
@@ -545,6 +653,7 @@ def get_data_usa():
         }
         
         r = requests.post(url, json=payload, headers=headers, timeout=10)
+        r.raise_for_status()
         data = r.json()
         
         if 'data' not in data:
@@ -588,7 +697,8 @@ def get_data_usa():
                     })
                 
         return pd.DataFrame(rows)
-    except:
+    except Exception as exc:
+        logger.warning("[TradingView] get_data_usa: %s", type(exc).__name__)
         return pd.DataFrame()
 
 def get_data_usa_etfs():
@@ -614,6 +724,7 @@ def get_data_usa_etfs():
         }
         
         r = requests.post(url, json=payload, headers=headers, timeout=10)
+        r.raise_for_status()
         data = r.json()
         
         if 'data' not in data:
@@ -638,7 +749,8 @@ def get_data_usa_etfs():
                 })
         
         return pd.DataFrame(rows)
-    except:
+    except Exception as exc:
+        logger.warning("[TradingView] get_data_usa_etfs: %s", type(exc).__name__)
         return pd.DataFrame()
 
 def get_data_usa_reits():
@@ -664,6 +776,7 @@ def get_data_usa_reits():
         }
         
         r = requests.post(url, json=payload, headers=headers, timeout=10)
+        r.raise_for_status()
         data = r.json()
         
         if 'data' not in data:
@@ -691,10 +804,9 @@ def get_data_usa_reits():
                 })
         
         df = pd.DataFrame(rows)
-        if not df.empty:
-            df['dy'] = df['dy'] / 100
         return df
-    except:
+    except Exception as exc:
+        logger.warning("[TradingView] get_data_usa_reits: %s", type(exc).__name__)
         return pd.DataFrame()
 
 def get_candle_chart(ticker):
