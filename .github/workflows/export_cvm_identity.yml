@@ -1,0 +1,114 @@
+name: SCOPE3 - Export CVM Asset Identity
+
+on:
+  workflow_dispatch:
+    inputs:
+      year:
+        description: 'Ano de referencia CVM'
+        required: true
+        default: '2026'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope3-cvm-identity-export
+  cancel-in-progress: false
+
+jobs:
+  export-identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Configure Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install requests
+      - name: Export official identity evidence
+        env:
+          CVM_YEAR: ${{ inputs.year }}
+        run: |
+          python - <<'PY'
+          import csv
+          import os
+          import re
+          from collections import defaultdict
+          from pathlib import Path
+          from modules.cvm_extractor import open_archive, read_csv_rows, parse_reference_date
+
+          year = int(os.environ['CVM_YEAR'])
+          out = Path('identity_export')
+          out.mkdir(exist_ok=True)
+
+          specs = [
+              ('fca', 'valor_mobiliario', 'CNPJ_Companhia', 'Codigo_Negociacao',
+               ['Nome_Empresarial', 'Valor_Mobiliario', 'Sigla_Classe_Acao_Preferencial',
+                'Classe_Acao_Preferencial', 'Composicao_BDR_Unit', 'Mercado',
+                'Sigla_Entidade_Administradora', 'Entidade_Administradora',
+                'Data_Inicio_Negociacao', 'Data_Fim_Negociacao', 'Segmento',
+                'Data_Inicio_Listagem', 'Data_Fim_Listagem']),
+              ('fii', '_geral_', 'CNPJ_Fundo_Classe', 'Codigo_ISIN',
+               ['Nome_Fundo_Classe', 'Tipo_Fundo_Classe', 'Data_Entrega',
+                'Data_Funcionamento', 'Mercado_Negociacao_Bolsa',
+                'Entidade_Administradora_BVMF', 'Segmento_Atuacao'])
+          ]
+
+          for source, marker, cnpj_field, code_field, extra in specs:
+              latest = {}
+              records = defaultdict(set)
+              fields = [cnpj_field, 'Data_Referencia', 'Versao', code_field] + extra
+              with open_archive(source, year) as archive:
+                  members = [n for n in archive.namelist()
+                             if marker in n.lower() and n.lower().endswith('.csv')]
+                  if len(members) != 1:
+                      raise RuntimeError(f'{source}: expected one CSV, got {members}')
+                  checked = False
+                  for row in read_csv_rows(archive, members[0]):
+                      if not checked:
+                          missing = set(fields) - row.keys()
+                          if missing:
+                              raise RuntimeError(f'{source}: missing fields {sorted(missing)}')
+                          checked = True
+                      cnpj = re.sub(r'\D', '', row.get(cnpj_field) or '')
+                      reference = parse_reference_date(row.get('Data_Referencia'))
+                      try:
+                          version = int(row.get('Versao') or '')
+                      except ValueError:
+                          continue
+                      if len(cnpj) != 14 or reference is None or version < 1:
+                          continue
+                      key = (reference, version)
+                      if cnpj in latest and key < latest[cnpj]:
+                          continue
+                      if latest.get(cnpj) != key:
+                          latest[cnpj] = key
+                          records[cnpj].clear()
+                      values = {field: (row.get(field) or '').strip() for field in fields}
+                      values[cnpj_field] = cnpj
+                      values['Data_Referencia'] = reference.isoformat()
+                      values['Versao'] = str(version)
+                      records[cnpj].add(tuple(values[field] for field in fields))
+              rows = [r for group in records.values() for r in group]
+              if not rows or not any(r[3] for r in rows):
+                  raise RuntimeError(f'{source}: no identity evidence')
+              with (out / f'{source}_identity.csv').open('w', encoding='utf-8-sig', newline='') as handle:
+                  writer = csv.writer(handle)
+                  writer.writerow(fields)
+                  writer.writerows(sorted(rows))
+              print(f'[CVM IDENTITY] {source}: cnpjs={len(records)} rows={len(rows)} with_code={sum(bool(r[3]) for r in rows)}')
+          print('[CVM IDENTITY] SUCCESS; database_writes=0')
+          PY
+      - name: Upload identity evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope3-cvm-identity
+          path: identity_export/*.csv
+          if-no-files-found: error
+          retention-days: 1
