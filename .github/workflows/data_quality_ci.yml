@@ -52,3 +52,5 @@ jobs:
       - run: python -m unittest discover -s tests -p test_cvm_fii_persistence.py
       - run: python -m unittest discover -s tests -p test_cvm_stock_refresh.py
       - run: python -m unittest discover -s tests -p test_cvm_stock_persistence.py
+
+      - run: python -m unittest discover -s tests -p test_b3_market_data.py
