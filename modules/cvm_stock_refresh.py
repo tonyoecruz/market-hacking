@@ -148,6 +148,43 @@ def persist_snapshots(engine, rows, summary):
             conn.execute(upsert,pending[start:start+200])
     return len(pending)
 
+def refresh_if_due(db, enabled=False, now=None):
+    """Called under the existing market-cycle lock. One attempt per UTC day,
+    one successful collection per seven days. Failed runs may retry next day.
+    """
+    if not enabled:
+        return "SKIPPED: CVM stock internal refresh disabled"
+    if db.engine.dialect.name != "postgresql":
+        raise ValueError("CVM stock refresh requires PostgreSQL")
+    from sqlalchemy import text
+    now = now or datetime.now(timezone.utc)
+    day = now.date()
+    success_key = "cvm_stock_internal_last_success_utc"
+    attempt_key = "cvm_stock_internal_last_attempt_utc"
+    last_success = db.get_setting(success_key)
+    if last_success:
+        elapsed = (day - date.fromisoformat(last_success)).days
+        if elapsed < 0:
+            raise ValueError("future CVM success reservation")
+        if elapsed < 7:
+            return "SKIPPED: CVM stock weekly refresh not due"
+    last_attempt = db.get_setting(attempt_key)
+    if last_attempt:
+        elapsed = (day - date.fromisoformat(last_attempt)).days
+        if elapsed < 0:
+            raise ValueError("future CVM attempt reservation")
+        if elapsed == 0:
+            return "SKIPPED: CVM stock attempt already made today"
+    with db.engine.connect() as conn:
+        conn.execute(text("SELECT cnpj FROM scope3_market_internal.cvm_stock_latest LIMIT 0"))
+    db.set_setting(attempt_key,day.isoformat(),"CVM stock internal last attempt (UTC)")
+    rows,summary = collect(day.year,day)
+    saved = persist_snapshots(db.engine,rows,summary)
+    db.set_setting(success_key,day.isoformat(),"CVM stock internal last success (UTC)")
+    logger.info("[CVM STOCK INTERNAL] collected=%s writes=%s balance_quality=%s income_quality=%s; public writes=0",
+                len(rows),saved,summary["balance_quality"],summary["income_quality"])
+    return f"SUCCESS ({len(rows)} collected; {saved} private writes)"
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     _, summary = collect(datetime.now(timezone.utc).year)
