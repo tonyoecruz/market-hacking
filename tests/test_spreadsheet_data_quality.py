@@ -71,5 +71,24 @@ class OtherEngineQualityTests(unittest.TestCase):
                 self.assertEqual(ranked.ticker.tolist(), ["GOOD"])
                 self.assertTrue(any("excluídos" in note for note in notes))
 
+class CollectorNullTests(unittest.TestCase):
+    def test_missing_values_remain_null_in_legacy_sources(self):
+        from unittest.mock import patch
+        from modules.statusinvest_extractor import (
+            get_br_stocks_statusinvest, get_br_fiis_statusinvest
+        )
+        rows = [
+            {"ticker":"MISSING","price":10,"lucros_cagr5":None,"dy":None,"p_vp":None},
+            {"ticker":"ZERO","price":10,"lucros_cagr5":0,"dy":0,"p_vp":1},
+        ]
+        with patch("modules.statusinvest_extractor._fetch_paginated", return_value=rows):
+            stocks = get_br_stocks_statusinvest().set_index("ticker")
+            fiis = get_br_fiis_statusinvest().set_index("ticker")
+        self.assertTrue(pd.isna(stocks.loc["MISSING","cagr_lucros"]))
+        self.assertEqual(stocks.loc["ZERO","cagr_lucros"], 0)
+        self.assertTrue(pd.isna(fiis.loc["MISSING","pvp"]))
+        self.assertTrue(pd.isna(fiis.loc["MISSING","dy"]))
+        self.assertEqual(fiis.loc["ZERO","dy"], 0)
+
 if __name__ == "__main__":
     unittest.main()
