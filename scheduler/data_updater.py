@@ -305,6 +305,22 @@ def _update_all_data_locked():
     except Exception as exc:
         logger.error("[CVM FII YIELD HISTORY] failed: %s",type(exc).__name__)
         results['cvm_fii_yield_history'] = "ERROR: monthly yield history failed"
+    try:
+        from modules.us_market_data import refresh_if_due
+        results['us_sec_internal'] = refresh_if_due(
+            db,enabled=os.getenv("US_SEC_ENABLED","false").strip().lower()=="true",
+            contact=os.getenv("SEC_CONTACT_EMAIL"))
+    except Exception as exc:
+        logger.error("[US SEC INTERNAL] failed: %s",type(exc).__name__)
+        results['us_sec_internal'] = "ERROR: SEC refresh failed"
+    try:
+        from modules.us_market_data import market_refresh
+        results['us_market_internal'] = market_refresh(
+            db,enabled=os.getenv("US_MARKET_INTAKE_ENABLED","false").strip().lower()=="true",
+            manifest=os.getenv("US_AUTHORIZED_MANIFEST_PATH"))
+    except Exception as exc:
+        logger.error("[US MARKET INTERNAL] failed: %s",type(exc).__name__)
+        results['us_market_internal'] = "ERROR: authorized market intake failed"
     jobs = [('stocks_br','stocks','BR',update_stocks_br),
             ('stocks_us','stocks','US',update_stocks_us),
             ('fiis','fiis','BR',update_fiis),
