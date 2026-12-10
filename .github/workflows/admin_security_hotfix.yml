@@ -73,6 +73,9 @@ jobs:
           print("FULL APP SMOKE: public health/login and admin containment passed")
           PY
 
+      - name: External monitor regression tests
+        run: python -m unittest discover -s tests -p test_production_monitor.py
+
   security-release-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 2
