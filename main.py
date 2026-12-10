@@ -16,8 +16,8 @@ import uvicorn
 import logging
 
 # Import routes
-from routes import auth, dashboard, acoes, etfs, scope, fiis, arena, admin, admin_auth, admin_panel, renda_fixa, payment
-from routes import admin_logs  # Real-time logs
+from routes import auth, dashboard, acoes, etfs, scope, fiis, arena, admin, admin_auth, renda_fixa, payment
+from routes import admin_safe
 
 # Import database and scheduler
 from database.db_manager import init_database, db_manager
@@ -49,6 +49,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def admin_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/admin" or request.url.path.startswith("/admin/"):
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
 # Static files and templates
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
@@ -63,8 +74,8 @@ app.include_router(fiis.router, prefix="/fiis", tags=["FIIs"])
 app.include_router(arena.router, prefix="/arena", tags=["Arena"])
 app.include_router(admin.router, prefix="/admin", tags=["Admin"])
 app.include_router(admin_auth.router, prefix="/admin", tags=["Admin Auth"])
-app.include_router(admin_panel.router, prefix="/admin", tags=["Admin Panel"])
-app.include_router(admin_logs.router, prefix="/admin", tags=["Admin Logs"])
+# Legacy admin panel and raw-log router quarantined pending output-encoding review.
+app.include_router(admin_safe.router, prefix="/admin", tags=["Admin Safe"])
 app.include_router(renda_fixa.router, prefix="/renda-fixa", tags=["Renda Fixa"])
 app.include_router(payment.router, prefix="/payment", tags=["Payment"])
 
