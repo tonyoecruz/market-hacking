@@ -245,3 +245,89 @@ def refresh_if_due(db,enabled=False,contact=None,now=None):
             continue
         saved+=persist_fundamentals(db.engine,result,now)
     return f"SUCCESS ({len(selected)} candidates; {saved} private writes)"
+
+def market_snapshot(record,today):
+    """Trusted adapter attests rights, security identity and full cash history.
+    Partial exchange feeds must never be described as consolidated volume.
+    """
+    if record.get("authorized_use") is not True or record.get("identity_verified") is not True or record.get("currency")!="USD":
+        raise ValueError("authorized USD security required")
+    if record.get("asset_type") not in ("stock","etf") or record.get("feed") not in ("CONSOLIDATED","SINGLE_EXCHANGE","OFFICIAL_CLOSE"):
+        raise ValueError("invalid asset type or feed")
+    if record.get("asset_type")=="etf" and record.get("etf_classification_verified") is not True:
+        raise ValueError("ETF classification not verified")
+    t=ticker(record["ticker"])
+    for field in ("provider","security_id"):
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",record[field]): raise ValueError("invalid source identity")
+    ref=iso(record["session_date"])
+    if ref>=today or record.get("session_verified") is not True or record.get("unadjusted_close_verified") is not True:
+        raise ValueError("completed unadjusted session required")
+    price=number(record["close"])
+    if price<=0: raise ValueError("invalid close")
+    try: start=ref.replace(year=ref.year-1)
+    except ValueError: start=ref.replace(year=ref.year-1,day=28)
+    coverage=record.get("payment_coverage_verified") is True and record.get("share_basis_verified") is True
+    if coverage:
+        coverage=iso(record["coverage_start"])<=start and iso(record["coverage_end"])==ref
+    seen=set()
+    total=Decimal(0)
+    for e in record.get("events",[]):
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",e["id"]) or e["id"] in seen: raise ValueError("duplicate or invalid event")
+        seen.add(e["id"])
+        if e.get("security_id")!=record["security_id"] or e.get("currency")!="USD": raise ValueError("event security mismatch")
+        payment=iso(e["payment_date"]) if e.get("payment_date") else None
+        if e.get("status")=="CANCELLED" or (payment and not start<payment<=ref): continue
+        if e.get("type") in ("RETURN_OF_CAPITAL","CAPITAL_GAIN_DISTRIBUTION"): continue
+        if e.get("type")!="CASH_DIVIDEND" or e.get("status")!="PAID" or not payment or e.get("payment_verified") is not True or e.get("share_basis_verified") is not True:
+            coverage=False
+            continue
+        amount=number(e["gross_per_current_share"])
+        if amount<=0: raise ValueError("invalid event amount")
+        total+=amount
+    return {"ticker":t,"session_date":ref.isoformat(),"price":str(price),
+            "dy_ttm":str(total/price) if coverage else None,
+            "feed":record["feed"],"consolidated_volume_verified":False,
+            "publication_allowed":False}
+
+def import_market_delivery(engine,path,today=None):
+    from pathlib import Path
+    from sqlalchemy import text
+    today=today or datetime.now(timezone.utc).date()
+    p=Path(path).resolve()
+    if p.stat().st_size>65536: raise ValueError("manifest too large")
+    m=json.loads(p.read_text())
+    name=m["filename"]
+    if not isinstance(name,str) or Path(name).name!=name: raise ValueError("invalid delivery path")
+    target=(p.parent/name).resolve()
+    if target.parent!=p.parent or target.stat().st_size>8*1024*1024: raise ValueError("invalid delivery size/path")
+    raw=target.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=m["sha256"]: raise ValueError("delivery checksum mismatch")
+    rows=json.loads(raw)
+    if not isinstance(rows,list) or not rows: raise ValueError("empty delivery")
+    keys=set()
+    count=0
+    with engine.begin() as c:
+        c.execute(text("SELECT pg_advisory_xact_lock(731029459)"))
+        for r in rows:
+            result=market_snapshot(r,today)
+            key=(r["provider"],r["security_id"],r["session_date"])
+            if key in keys: raise ValueError("duplicate quote identity")
+            keys.add(key)
+            payload={"delivery":r,"result":result}
+            old=c.execute(text("""SELECT payload FROM scope3_market_internal.us_authorized_market_history
+                WHERE provider=:p AND security_id=:i AND session_date=:d"""),{"p":key[0],"i":key[1],"d":key[2]}).scalar()
+            if old is not None:
+                if old!=payload: raise ValueError("changed market delivery requires review")
+                continue
+            c.execute(text("""INSERT INTO scope3_market_internal.us_authorized_market_history
+                (provider,security_id,ticker,session_date,price,payload,dy_ttm)
+                VALUES(:p,:i,:t,:d,:price,CAST(:payload AS jsonb),:dy)"""),
+                {"p":key[0],"i":key[1],"d":key[2],"t":r["ticker"],"price":result["price"],
+                 "payload":json.dumps(payload,allow_nan=False),"dy":result["dy_ttm"]})
+            count+=1
+    return count
+
+def market_refresh(db,enabled=False,manifest=None):
+    if not enabled: return "SKIPPED: US authorized market intake disabled"
+    if not manifest: raise ValueError("US authorized market manifest required")
+    return f"SUCCESS ({import_market_delivery(db.engine,manifest)} private writes)"
