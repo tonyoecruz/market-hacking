@@ -1,0 +1,23 @@
+name: SCOPE3 Production Monitor
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: scope3-production-monitor
+  cancel-in-progress: false
+jobs:
+  health-monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check public application endpoints
+        run: python scripts/production_monitor.py

@@ -11,13 +11,13 @@ from fastapi import FastAPI, Request, Depends
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 import uvicorn
 import logging
 
 # Import routes
 from routes import auth, dashboard, acoes, etfs, scope, fiis, arena, admin, admin_auth, renda_fixa, payment
-from routes import admin_safe
+from routes import admin_safe, data_health
 
 # Import database and scheduler
 from database.db_manager import init_database, db_manager
@@ -76,6 +76,7 @@ app.include_router(admin.router, prefix="/admin", tags=["Admin"])
 app.include_router(admin_auth.router, prefix="/admin", tags=["Admin Auth"])
 # Legacy admin panel and raw-log router quarantined pending output-encoding review.
 app.include_router(admin_safe.router, prefix="/admin", tags=["Admin Safe"])
+app.include_router(data_health.router, prefix="/admin", tags=["Data Health"])
 app.include_router(renda_fixa.router, prefix="/renda-fixa", tags=["Renda Fixa"])
 app.include_router(payment.router, prefix="/payment", tags=["Payment"])
 
@@ -87,7 +88,9 @@ app.include_router(flipping.router, prefix="/flipping", tags=["House Flipping"])
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
+from modules.production_controls import startup_state
 executor = ThreadPoolExecutor(max_workers=2)
+shutdown_requested = __import__('threading').Event()
 
 
 def run_background_startup():
@@ -117,17 +120,21 @@ def run_background_startup():
         db_manager.init_default_investors()
         db_manager.init_default_plan()
         logger.info("✅ Default settings and investor personas initialized")
+        if shutdown_requested.is_set(): return
+        startup_state.set_ready(True)
 
     except Exception as e:
-        logger.error(f"❌ Database initialization error: {e}", exc_info=True)
+        startup_state.set_ready(False)
+        logger.error("Database initialization failed: %s",type(e).__name__)
+        return
 
     # Start background scheduler
     try:
         logger.info("⏰ Starting background scheduler...")
-        start_scheduler()
+        if not shutdown_requested.is_set(): start_scheduler()
         logger.info("✅ Background scheduler started successfully")
     except Exception as e:
-        logger.error(f"❌ Scheduler startup error: {e}", exc_info=True)
+        logger.error("Scheduler startup failed: %s",type(e).__name__)
 
     logger.info("="*80)
     logger.info("✅ SCOPE3 BACKGROUND TASKS READY")
@@ -151,7 +158,10 @@ async def startup_event():
 async def shutdown_event():
     """Stop scheduler on app shutdown"""
     logger.info("⏹️  Shutting down SCOPE3 application...")
+    shutdown_requested.set()
+    startup_state.set_ready(False)
     stop_scheduler()
+    executor.shutdown(wait=False, cancel_futures=True)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -176,6 +186,13 @@ async def health_check():
         "version": "2.0.0",
         "service": "SCOPE3"
     }
+
+
+@app.get("/ready", include_in_schema=False)
+async def readiness_check():
+    """Startup readiness, not a live DB or vendor probe."""
+    ready = startup_state.ready() and not shutdown_requested.is_set()
+    return JSONResponse({"status":"ready" if ready else "not_ready"},status_code=200 if ready else 503,headers={"Cache-Control":"no-store"})
 
 
 @app.get("/api/info")
