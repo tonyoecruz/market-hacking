@@ -80,7 +80,16 @@ QUERIES={
 "legacy_coverage":"""SELECT market,count(*) total,count(price_as_of) timestamped,count(cagr_lucros) cagr,
  count(*) FILTER(WHERE ev_ebit=0) zero_ev,count(*) FILTER(WHERE roic>1) roic_scale_review,
  count(*) FILTER(WHERE dy>1) dy_scale_review FROM public.stocks GROUP BY market ORDER BY market""",
-"legacy_history":"""SELECT asset_type,market,status,records_updated,completed_at,duration_seconds
+"legacy_fii_coverage":"""SELECT count(*) total,count(price_as_of) timestamped,count(dy) dy_present,
+ count(*) FILTER(WHERE dy=0) zero_dy,count(pvp) pvp_present,count(*) FILTER(WHERE pvp=0) zero_pvp FROM public.fiis""",
+"legacy_etf_coverage":"""SELECT market,count(*) total,count(price_as_of) timestamped FROM public.etfs GROUP BY market ORDER BY market""",
+"blocked_sample":"""SELECT ticker,valuation_status status,share_class FROM scope3_market_internal.stock_valuation_analytics
+ WHERE valuation_status IS DISTINCT FROM 'PRELIMINARY_CONSISTENT' ORDER BY ticker LIMIT 50""",
+"legacy_history":"""SELECT asset_type,market,status,records_updated,completed_at,duration_seconds,
+ CASE WHEN status='error' THEN CASE
+ WHEN error_message ILIKE '%403%' THEN 'HTTP_403' WHEN error_message ILIKE '%429%' THEN 'HTTP_429'
+ WHEN error_message ILIKE '%timeout%' THEN 'TIMEOUT' WHEN error_message ILIKE '%no data%' THEN 'NO_DATA'
+ ELSE 'ERROR' END END AS error_category
  FROM public.update_logs ORDER BY id DESC LIMIT 50""",
 "legacy_failures":"""SELECT asset_type,market,count(*) total,max(completed_at) latest
  FROM public.update_logs WHERE status='error' GROUP BY 1,2 ORDER BY 3 DESC""",
@@ -93,18 +102,19 @@ def snapshot(engine):
     result={"generated_at":now.isoformat(),"groups":{},"flags":{label:os.getenv(k,"false").strip().lower()=="true" for k,label in FLAGS.items()},
             "budget_limits":{"24h":25,"31d":800},"publication_allowed":False}
     if engine.dialect.name!="postgresql": raise ValueError("PostgreSQL required")
-    for key,sql in QUERIES.items():
-        try:
-            with engine.connect() as c:
-                with c.begin():
-                    c.execute(text("SET TRANSACTION READ ONLY"))
-                    c.execute(text("SET LOCAL statement_timeout='2500ms'"))
-                    rows=[dict(r) for r in c.execute(text(sql)).mappings()]
-            result["groups"][key]={"status":"AVAILABLE","rows":rows}
-        except Exception as exc:
-            orig=getattr(exc,"orig",None)
-            state=getattr(orig,"pgcode",None) or getattr(orig,"sqlstate",None)
-            status="NOT_INSTALLED" if state=="42P01" else "UNAVAILABLE"
-            result["groups"][key]={"status":status,"rows":[]}
-            logger.warning("health group %s: %s",key,status)
+    with engine.connect() as c:
+        with c.begin():
+            c.execute(text("SET TRANSACTION READ ONLY"))
+            c.execute(text("SET LOCAL statement_timeout='1500ms'"))
+            for key,sql in QUERIES.items():
+                try:
+                    with c.begin_nested():
+                        rows=[dict(r) for r in c.execute(text(sql)).mappings()]
+                    result["groups"][key]={"status":"AVAILABLE","rows":rows}
+                except Exception as exc:
+                    orig=getattr(exc,"orig",None)
+                    state=getattr(orig,"pgcode",None) or getattr(orig,"sqlstate",None)
+                    status="NOT_INSTALLED" if state=="42P01" else "UNAVAILABLE"
+                    result["groups"][key]={"status":status,"rows":[]}
+                    logger.warning("health group %s: %s",key,status)
     return result
