@@ -260,7 +260,13 @@ def update_all_data():
 def _update_all_data_locked():
     results = {}
     try:
-        results['brapi_pilot'] = _brapi_pilot()
+        if os.getenv("BRAPI_MARKET_ENGINE_ENABLED","false").strip().lower()=="true":
+            from modules.brapi_market_data import refresh
+            results['brapi_market_internal'] = refresh(
+                db.engine,enabled=True,token=os.getenv("BRAPI_TOKEN","").strip())
+            results['brapi_pilot'] = "SKIPPED: consolidated budget engine enabled"
+        else:
+            results['brapi_pilot'] = _brapi_pilot()
     except Exception as exc:
         logger.error('[BRAPI INTERNAL] failed: %s', type(exc).__name__)
         results['brapi_pilot'] = 'ERROR: pilot failed'
