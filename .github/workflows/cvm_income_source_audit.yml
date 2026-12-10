@@ -1,0 +1,104 @@
+name: SCOPE3 CVM Income Source Audit
+on:
+  push:
+    branches: ["ops/cvm-income-source-audit"]
+permissions:
+  contents: read
+jobs:
+  raw-income-source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.34.2
+      - name: Reconcile reported DRE values against exact document versions
+        run: |
+          python - <<'PY'
+          from collections import Counter,defaultdict
+          from datetime import date,datetime,timezone
+          from decimal import Decimal
+          import json
+          from modules import cvm_fundamentals as f
+          from modules.cvm_stock_refresh import merge_documents
+          from modules.financial_data_quality import income_diagnostic
+          year=datetime.now(timezone.utc).year
+          sources=[("dfp",year-2),("dfp",year-1),("itr",year-1),("itr",year)]
+          annual,quarterly={},{}
+          for kind,y in sources:
+              merge_documents(annual if kind=="dfp" else quarterly,f.load_financial_statements(kind,y))
+          documents=dict(quarterly); documents.update(annual)
+          records=f.build_company_fundamentals_from_documents(annual,quarterly)
+          wanted=defaultdict(list)
+          missing_docs=Counter(); no_period=0
+          for cnpj,rec in records.items():
+              if rec["net_income_status"]=="VALID": continue
+              ref=date.fromisoformat(rec["fundamentals_as_of"])
+              doc=documents[(cnpj,ref)]
+              if doc["source"]=="itr" and (ref.month,ref.day) in ((3,31),(6,30),(9,30)):
+                  annual_ref=date(ref.year-1,12,31)
+                  periods=[(annual.get((cnpj,annual_ref)),annual_ref,date(ref.year-1,1,1),annual_ref,"ULTIMO"),(doc,ref,date(ref.year,1,1),ref,"ULTIMO"),(doc,ref,date(ref.year-1,1,1),ref.replace(year=ref.year-1),"PENULTIMO")]
+              elif doc["source"]=="dfp" and (ref.month,ref.day)==(12,31):
+                  periods=[(doc,ref,date(ref.year,1,1),ref,"ULTIMO")]
+              else: periods=[]
+              if not periods: no_period+=1
+              for document,docref,start,end,order in periods:
+                  p=f._income(document,start,end,order)
+                  if f._income_status(p)=="VALID": continue
+                  flag=income_diagnostic(*(p.get(k) for k in f.INCOME_PARTS))
+                  if document is None: missing_docs[flag]+=1; continue
+                  key=(cnpj,docref,document["version"],start,end,order)
+                  wanted[(document["source"],docref.year)].append((key,flag,p))
+          result=Counter(); companies=defaultdict(set); samples=defaultdict(list)
+          for source,archive_year in sources:
+              targets=wanted.pop((source,archive_year),[])
+              if not targets: continue
+              keys={t[0] for t in targets}
+              raw=defaultdict(lambda:defaultdict(set))
+              with f.open_archive(source,archive_year) as archive:
+                  member=f._select_file(archive,"_dre_con_")
+                  for row in f.read_csv_rows(archive,member):
+                      key=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")),f.parse_reference_date(row.get("DT_INI_EXERC")),f.parse_reference_date(row.get("DT_FIM_EXERC")),f.normalize_text(row.get("ORDEM_EXERC")))
+                      if key not in keys: continue
+                      code=str(row.get("CD_CONTA") or "").strip()
+                      label=f.normalize_text(row.get("DS_CONTA"))
+                      if code.count(".")<=1 or (code.count(".")==2 and "CONTROLADOR" in label):
+                          raw[key][code].add((label,f.monetary_value(row),str(row.get("VL_CONTA") or "")))
+              for key,flag,p in targets:
+                  accounts=raw.get(key,{})
+                  totals=[c for c,items in accounts.items() if c.count(".")==1 and any("CONSOLIDADO DO PERIODO" in lab and ("LUCRO" in lab or "PREJUIZO" in lab) for lab,v,vraw in items)]
+                  if len(totals)!=1:
+                      reason="MISSING_OR_AMBIGUOUS_TOTAL"
+                  else:
+                      total=totals[0]
+                      children=[(c,items) for c,items in accounts.items() if c.startswith(total+".") and c.count(".")==2]
+                      parents=[items for c,items in children if any(f._parent_label(lab) for lab,v,vraw in items)]
+                      minorities=[items for c,items in children if any(f._minority_label(lab) for lab,v,vraw in items)]
+                      if len(parents)!=1 or len(minorities)!=1:
+                          reason="MISSING_OR_AMBIGUOUS_ATTRIBUTION"
+                      else:
+                          groups=[accounts[total],parents[0],minorities[0]]
+                          values=[{x[1] for x in group} for group in groups]
+                          if any(len(v)!=1 or None in v for v in values):
+                              reason="INVALID_OR_CONFLICTING_AMOUNT"
+                          else:
+                              extracted=tuple(next(iter(v)) for v in values)
+                              expected=tuple(p.get(k) for k in f.INCOME_PARTS)
+                              if extracted!=expected: reason="RAW_RECOMPUTE_MISMATCH"
+                              elif flag=="ZERO_ATTRIBUTION" and extracted[0]!=0 and extracted[1:]==(Decimal(0),Decimal(0)):
+                                  reason="EXPLICIT_ZERO_IN_SOURCE"
+                              elif flag in ("OTHER_RESIDUAL_REVIEW","SMALL_RESIDUAL_REVIEW"): reason="RAW_RESIDUAL_CONFIRMED"
+                              else: reason="RAW_AMOUNTS_MATCH"
+                  result[(flag,reason)]+=1
+                  companies[(flag,reason)].add(key[0])
+          assert not wanted, "Unexpected archive-year mapping"
+          print("RAW_PERIOD_FLAGS",json.dumps({"|".join(k):v for k,v in result.items()},sort_keys=True))
+          print("RAW_COMPANY_FLAGS",json.dumps({"|".join(k):len(v) for k,v in companies.items()},sort_keys=True))
+          print("MISSING_DOCUMENTS",json.dumps(missing_docs,sort_keys=True))
+          print("NO_PERIOD_COMPANIES",no_period)
+          print("PASS exact public-source period trace; no publication or DB writes")
+          PY
