@@ -70,7 +70,7 @@ def _get_update_interval_minutes():
 
 def _is_auto_update_enabled():
     """Environment kill switch takes precedence over database settings."""
-    if not collectors_enabled(): return False
+    if not flag('AUTO_UPDATE_ENABLED',True): return False
     try:
         from database.db_manager import DatabaseManager
         db = DatabaseManager()
@@ -94,15 +94,17 @@ def start_scheduler():
     
     interval_minutes = _get_update_interval_minutes()
     
-    # Schedule periodic updates
-    scheduler.add_job(
-        update_all_data,
-        trigger=IntervalTrigger(minutes=interval_minutes),
-        id='update_all_data',
-        name='Update All Market Data',
-        replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=300
-    )
-    
+    # Market master switch does not disable unrelated existing maintenance jobs.
+    if collectors_enabled():
+        scheduler.add_job(
+            update_all_data,
+            trigger=IntervalTrigger(minutes=interval_minutes),
+            id='update_all_data', name='Update All Market Data',
+            replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=300
+        )
+    else:
+        logger.info("Market collectors disabled by deployment switch")
+
     # Schedule flipping updates
     flipping_interval_days = _get_flipping_interval_days()
     scheduler.add_job(
@@ -139,13 +141,13 @@ def start_scheduler():
     logger.info(f"✅ Scheduler started - Updates every {interval_minutes} minute(s)")
     
     # Avoid duplicate ingestion during overlapping deploys; first cycle is periodic.
-    if flag("SCOPE3_INITIAL_UPDATE_ENABLED"):
+    if collectors_enabled() and flag("SCOPE3_INITIAL_UPDATE_ENABLED"):
         scheduler.add_job(update_all_data,id='initial_update',name='Initial Data Update',
                           replace_existing=True,max_instances=1,misfire_grace_time=300)
     
     try:
-        next_run = scheduler.get_job('update_all_data').next_run_time
-        logger.info(f"📊 Next scheduled update: {next_run}")
+        job = scheduler.get_job('update_all_data')
+        if job: logger.info(f"📊 Next scheduled update: {job.next_run_time}")
     except:
         logger.warning("⚠️ Could not determine next run time")
 
@@ -161,6 +163,7 @@ def get_scheduler_status():
     """Get scheduler status and job info"""
     status = {
         'running': scheduler.running,
+        'market_collectors_enabled': collectors_enabled(),
         'auto_update_enabled': _is_auto_update_enabled(),
         'update_interval_minutes': _get_update_interval_minutes(),
         'jobs': []
