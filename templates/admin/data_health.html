@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Data Health Center | SCOPE3</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#11151c;color:#e4e9ef;font:15px system-ui,sans-serif}main{max-width:1400px;margin:auto;padding:24px}header{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:center;border-bottom:1px solid #343f50;padding-bottom:20px}h1{font-size:26px;margin:0}h2{font-size:18px;margin:0 0 12px}a{color:#8edfd0}p{line-height:1.5}.muted{color:#b5bfce}.panel{background:#1b222d;border:1px solid #343f50;border-radius:12px;padding:18px;margin-top:18px;min-width:0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:12px}.scroll{overflow:auto;max-height:440px}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #343f50;vertical-align:top;overflow-wrap:anywhere}th{color:#b5bfce;position:sticky;top:0;background:#1b222d}.ok{color:#8ee5ae}.warn{color:#ffd58d}.bad{color:#ffaca9}.tag{font-size:13px;display:inline-block;padding:4px 8px;border:1px solid #465369;border-radius:6px;margin-bottom:8px}.bar{display:flex;flex-wrap:wrap;gap:8px}.bar span{padding:6px 10px;border:1px solid #465369;border-radius:6px}.small{font-size:12px}code{white-space:normal}
+</style></head><body><main>
+<header><div><p class="muted small">SCOPE3 / ADMINISTRAÇÃO / OBSERVABILIDADE</p><h1>Data Health Center</h1><p class="muted">Fontes, qualidade financeira e histórico operacional</p></div><div><a href="/admin/dashboard">Voltar ao painel</a> · <a href="/admin/data-health">Atualizar</a></div></header>
+{% if not data %}
+<section class="panel"><h2 class="bad">Consulta indisponível</h2><p>Não foi possível consultar o banco. Nenhum estado saudável foi presumido.</p></section>
+{% else %}
+<p class="muted">Consulta gerada em {{ data.generated_at }} (UTC). Datas de referência não representam necessariamente cotações em tempo real. Dados preliminares e privados; nenhuma autorização de publicação é inferida.</p>
+<section class="panel"><h2>Configuração dos coletores novos</h2><div class="bar">{% for name, enabled in data.flags.items() %}<span>{{ name }}: <strong class="{{ 'ok' if enabled else 'warn' }}">{{ 'Habilitado' if enabled else 'Desabilitado' }}</strong></span>{% endfor %}</div><p class="small muted">Configuração do processo atual, não confirmação de execução. Orçamento local BRAPI: {{ data.budget_limits['24h'] }} tentativas/24h e {{ data.budget_limits['31d'] }} tentativas/31d; não equivale ao saldo informado pelo provedor.</p></section>
+<div class="grid">
+{% for key, group in data.groups.items() %}
+<section class="panel"><h2>{{ labels.get(key,key) }}</h2>
+<span class="tag {{ 'ok' if group.status == 'AVAILABLE' else 'warn' }}">{{ {'AVAILABLE':'Consulta disponível','NOT_INSTALLED':'Estrutura não instalada','UNAVAILABLE':'Consulta indisponível'}.get(group.status,'Estado desconhecido') }}</span>
+{% if group.status == 'AVAILABLE' and group.rows %}
+<div class="scroll"><table><thead><tr>{% for field in group.rows[0].keys() %}<th scope="col">{{ field|replace('_',' ') }}</th>{% endfor %}</tr></thead><tbody>
+{% for row in group.rows %}<tr>{% for value in row.values() %}<td>{% if value is none %}<span class="muted">—</span>{% elif value is mapping %}{% for k,v in value.items() %}<div>{{ k }}: {{ v }}</div>{% endfor %}{% else %}{{ value }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>
+{% elif group.status == 'AVAILABLE' %}<p class="muted">Sem registros para esta consulta.</p>
+{% else %}<p class="muted">Não há evidência suficiente para exibir valores.</p>{% endif %}
+{% if key == 'legacy_history' %}<p class="small muted">Horários legados sem fuso explícito. Categoria de falha aproximada, sem conteúdo bruto.</p>{% elif key == 'cycles' %}<p class="small muted">RUNNING persistente pode indicar interrupção. Estados resumidos por coletor ao término do ciclo.</p>{% elif key == 'brapi_cache' %}<p class="small muted">Horário do recebimento da listagem não é o horário individual da cotação.</p>{% elif key == 'fii_monthly' %}<p class="small muted">Indicador mensal declarado, não pagamentos confirmados.</p>{% elif key in ['coverage','returns','growth','magic','valuation'] %}<p class="small muted">Contagem de valores disponíveis não significa homologação.</p>{% endif %}
+</section>{% endfor %}</div>
+{% endif %}<p class="small muted">Consulta somente leitura. Sem chamadas a fornecedores ao abrir esta página.</p>
+</main></body></html>
