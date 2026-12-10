@@ -9,6 +9,7 @@ from collections import defaultdict, Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from .cvm_extractor import open_archive, read_csv_rows, parse_reference_date
+from .financial_data_quality import income_diagnostic
 
 logger = logging.getLogger(__name__)
 ACCOUNT_CODES = {
@@ -303,17 +304,20 @@ def build_company_fundamentals_from_documents(annual, quarterly):
             periods = _periods(reference, doc, annual.get((cnpj, date(reference.year-1,12,31))))
             statuses = [_income_status(p) for p in periods]
             record['income_period_residuals'] = [_income_residual(p) for p in periods]
+            record['income_period_diagnostics'] = [income_diagnostic(*(p.get(k) for k in INCOME_PARTS)) for p in periods]
             for metric in INCOME_FIELDS:
                 record[metric+'_ttm'] = _ttm(metric, periods)
         elif (reference.month, reference.day) == (12,31):
             period = _income(doc, date(reference.year,1,1), reference, 'ULTIMO')
             statuses = [_income_status(period)]
             record['income_period_residuals'] = [_income_residual(period)]
+            record['income_period_diagnostics'] = [income_diagnostic(*(period.get(k) for k in INCOME_PARTS))]
             for metric in INCOME_FIELDS:
                 record[metric+'_ttm'] = period[metric] if metric not in INCOME_PARTS[1:] or statuses[0] == 'VALID' else None
         else:
             statuses = []
             record['income_period_residuals'] = []
+            record['income_period_diagnostics'] = []
             record.update({metric+'_ttm': None for metric in INCOME_FIELDS})
         record['income_period_quality'] = statuses
         record['balance_status'] = validate_balance(record)
