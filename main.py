@@ -17,7 +17,7 @@ import logging
 
 # Import routes
 from routes import auth, dashboard, acoes, etfs, scope, fiis, arena, admin, admin_auth, renda_fixa, payment
-from routes import admin_safe
+from routes import admin_safe, data_health
 
 # Import database and scheduler
 from database.db_manager import init_database, db_manager
@@ -76,6 +76,7 @@ app.include_router(admin.router, prefix="/admin", tags=["Admin"])
 app.include_router(admin_auth.router, prefix="/admin", tags=["Admin Auth"])
 # Legacy admin panel and raw-log router quarantined pending output-encoding review.
 app.include_router(admin_safe.router, prefix="/admin", tags=["Admin Safe"])
+app.include_router(data_health.router, prefix="/admin", tags=["Data Health"])
 app.include_router(renda_fixa.router, prefix="/renda-fixa", tags=["Renda Fixa"])
 app.include_router(payment.router, prefix="/payment", tags=["Payment"])
 
