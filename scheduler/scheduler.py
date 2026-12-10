@@ -4,6 +4,7 @@ Uses APScheduler with database-backed configuration
 """
 import os
 import logging
+from modules.production_controls import collectors_enabled, flag
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
@@ -68,7 +69,8 @@ def _get_update_interval_minutes():
 
 
 def _is_auto_update_enabled():
-    """Check if auto update is enabled from database settings"""
+    """Environment kill switch takes precedence over database settings."""
+    if not collectors_enabled(): return False
     try:
         from database.db_manager import DatabaseManager
         db = DatabaseManager()
@@ -83,6 +85,7 @@ def _is_auto_update_enabled():
 
 def start_scheduler():
     """Start the background scheduler"""
+    if scheduler.running: return
     if not _is_auto_update_enabled():
         logger.info("⏸️  Auto-update is disabled")
         return
@@ -97,7 +100,7 @@ def start_scheduler():
         trigger=IntervalTrigger(minutes=interval_minutes),
         id='update_all_data',
         name='Update All Market Data',
-        replace_existing=True
+        replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=300
     )
     
     # Schedule flipping updates
@@ -135,14 +138,10 @@ def start_scheduler():
     
     logger.info(f"✅ Scheduler started - Updates every {interval_minutes} minute(s)")
     
-    # Run first update immediately in background
-    logger.info("📊 Triggering immediate initial update...")
-    scheduler.add_job(
-        update_all_data,
-        id='initial_update',
-        name='Initial Data Update',
-        replace_existing=True
-    )
+    # Avoid duplicate ingestion during overlapping deploys; first cycle is periodic.
+    if flag("SCOPE3_INITIAL_UPDATE_ENABLED"):
+        scheduler.add_job(update_all_data,id='initial_update',name='Initial Data Update',
+                          replace_existing=True,max_instances=1,misfire_grace_time=300)
     
     try:
         next_run = scheduler.get_job('update_all_data').next_run_time
