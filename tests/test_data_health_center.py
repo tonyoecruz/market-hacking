@@ -80,6 +80,26 @@ class AuthTests(unittest.TestCase):
             self.assertNotIn("secret-fixture",page.text)
             self.assertIn("no-store",page.headers["cache-control"])
 
+class LegacyRouteTests(unittest.TestCase):
+    def test_legacy_status_and_logs_require_admin(self):
+        import types
+        from unittest.mock import MagicMock
+        db=MagicMock()
+        fake_db=types.ModuleType("database.db_manager")
+        fake_db.DatabaseManager=lambda:db
+        fake_scheduler=types.ModuleType("scheduler.scheduler")
+        fake_scheduler.get_scheduler_status=MagicMock()
+        env={}
+        with patch.dict("sys.modules",{"database.db_manager":fake_db,"scheduler.scheduler":fake_scheduler}):
+            exec(compile(Path("routes/admin.py").read_text(),"routes/admin.py","exec"),env)
+        app=FastAPI()
+        app.include_router(env["router"],prefix="/admin")
+        client=TestClient(app)
+        self.assertEqual(client.get("/admin/status").status_code,401)
+        self.assertEqual(client.get("/admin/logs").status_code,401)
+        db.get_stats.assert_not_called()
+        db.get_update_logs.assert_not_called()
+
 class DatabaseTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -105,6 +125,8 @@ class DatabaseTests(unittest.TestCase):
         r=snapshot(self.engine)
         self.assertEqual(r["groups"]["cvm"]["status"],"NOT_INSTALLED")
         self.assertEqual(r["groups"]["cycles"]["status"],"AVAILABLE")
+        self.assertEqual(r["groups"]["cycle_latest"]["status"],"AVAILABLE")
+        self.assertEqual(r["groups"]["brapi_budget"]["status"],"AVAILABLE")
         self.assertFalse(r["publication_allowed"])
     def test_outcomes(self):
         self.assertEqual(outcome({"status":"HTTP_429"}),"HTTP_429")
