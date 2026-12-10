@@ -73,8 +73,8 @@ def get_session(session_id):
 
 def verify_admin_session(request:Request):
     session=get_session(request.cookies.get("admin_session"))
-    if not session: raise HTTPException(status_code=401,detail="Unauthorized")
-    if session.get("role")!="super_admin": raise HTTPException(status_code=403,detail="Forbidden")
+    if not session: raise HTTPException(status_code=401,detail="Unauthorized",headers={"Cache-Control":"no-store"})
+    if session.get("role")!="super_admin": raise HTTPException(status_code=403,detail="Forbidden",headers={"Cache-Control":"no-store"})
     return session
 
 @router.get("/login",response_class=HTMLResponse)
