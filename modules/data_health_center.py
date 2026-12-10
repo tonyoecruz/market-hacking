@@ -10,7 +10,7 @@ logger=logging.getLogger(__name__)
 JOBS=("brapi_market_internal","brapi_pilot","cvm_fii_internal","cvm_stock_internal",
       "b3_internal","dividend_internal","cvm_fii_yield_history","us_sec_internal",
       "us_market_internal","stocks_br","stocks_us","fiis","etfs_br","etfs_us")
-FLAGS={"BRAPI_MARKET_ENGINE_ENABLED":"BRAPI mercado","CVM_FII_INTERNAL_ENABLED":"CVM FIIs",
+FLAGS={"SCOPE3_COLLECTORS_ENABLED":"Chave geral de mercado","AUTO_UPDATE_ENABLED":"Agendador (env)","SCOPE3_INITIAL_UPDATE_ENABLED":"Coleta imediata","SCOPE3_BRAPI_PILOT_ENABLED":"BRAPI piloto","DATA_HEALTH_HISTORY_ENABLED":"Histórico de ciclos","BRAPI_MARKET_ENGINE_ENABLED":"BRAPI mercado","CVM_FII_INTERNAL_ENABLED":"CVM FIIs",
        "CVM_STOCK_INTERNAL_ENABLED":"CVM ações","B3_FILE_INTAKE_ENABLED":"B3",
        "DIVIDEND_FILE_INTAKE_ENABLED":"Proventos","CVM_FII_YIELD_HISTORY_ENABLED":"CVM DY mensal",
        "US_SEC_ENABLED":"SEC","US_MARKET_INTAKE_ENABLED":"EUA preços"}
@@ -107,7 +107,7 @@ QUERIES={
 def snapshot(engine):
     import os
     now=datetime.now(timezone.utc)
-    result={"generated_at":now.isoformat(),"groups":{},"flags":{label:os.getenv(k,"false").strip().lower()=="true" for k,label in FLAGS.items()},
+    result={"generated_at":now.isoformat(),"groups":{},"flags":{label:os.getenv(k,"true" if k=="AUTO_UPDATE_ENABLED" else "false").strip().lower()=="true" for k,label in FLAGS.items()},
             "budget_limits":{"24h":25,"31d":800},"publication_allowed":False}
     if engine.dialect.name!="postgresql": raise ValueError("PostgreSQL required")
     with engine.connect() as c:
