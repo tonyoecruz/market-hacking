@@ -23,9 +23,10 @@ jobs:
               assert kind in by_type, f"Missing active rule: {kind}"
               print("PASS active rule:",kind)
           checks=by_type["required_status_checks"].get("parameters",{})
-          assert checks.get("strict_required_status_checks_policy") is True,"Strict status checks missing"
           contexts=[c.get("context") for c in checks.get("required_status_checks",[])]
-          assert "security-release-gate" in contexts,"Required security gate missing"
-          print("PASS required security-release-gate and strict up-to-date policy")
           print("Active contexts:",contexts)
+          print("Strict policy:",checks.get("strict_required_status_checks_policy"))
+          print("PR policy:",by_type["pull_request"].get("parameters",{}))
+          assert "security-release-gate" in contexts,"Required security gate missing"
+          assert checks.get("strict_required_status_checks_policy") is True,"Strict status checks missing"
           PY
