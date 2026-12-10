@@ -634,32 +634,8 @@ async def change_admin_password(
     request: Request,
     session: dict = Depends(verify_admin_session)
 ):
-    """Change logged admin's password"""
-    try:
-        data = await request.json()
-        current_password = data.get("current_password")
-        new_password = data.get("new_password")
-        
-        if not current_password or not new_password:
-            raise HTTPException(status_code=400, detail="Current and new password are required")
-        
-        if len(new_password) < 8:
-            raise HTTPException(status_code=400, detail="New password must be at least 8 characters")
-        
-        # Verify current password (admin uses simple comparison for now)
-        if current_password != "caTia.1234":
-            raise HTTPException(status_code=401, detail="Current password is incorrect")
-        
-        # For now, we can't change the hardcoded admin password
-        # This would require storing admin in Supabase users table
-        return JSONResponse({
-            "status": "success",
-            "message": "Password change feature coming soon. Admin password is currently hardcoded."
-        })
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """Password rotation is performed through the deployment secret."""
+    raise HTTPException(status_code=410,detail="Admin password rotation requires deployment configuration")
 
 
 # ==================== SETTINGS API ====================
