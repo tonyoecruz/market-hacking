@@ -253,7 +253,24 @@ def update_all_data():
         if not acquired:
             logger.warning('Market update skipped: another cycle is running')
             return {'status':'SKIPPED: concurrent update'}
-        return _update_all_data_locked()
+        cycle_id = None
+        if os.getenv("DATA_HEALTH_HISTORY_ENABLED","false").strip().lower()=="true":
+            try:
+                from modules.data_health_center import start_cycle
+                cycle_id = start_cycle(db.engine)
+            except Exception:
+                logger.warning("Data Health cycle start unavailable")
+        results = None
+        try:
+            results = _update_all_data_locked()
+            return results
+        finally:
+            if cycle_id:
+                try:
+                    from modules.data_health_center import finish_cycle
+                    finish_cycle(db.engine,cycle_id,results)
+                except Exception:
+                    logger.warning("Data Health cycle completion unavailable")
 
 
 def _update_all_data_locked():
@@ -268,7 +285,8 @@ def _update_all_data_locked():
             results['brapi_pilot'] = _brapi_pilot()
     except Exception as exc:
         logger.error('[BRAPI INTERNAL] failed: %s', type(exc).__name__)
-        results['brapi_pilot'] = 'ERROR: pilot failed'
+        key = 'brapi_market_internal' if os.getenv("BRAPI_MARKET_ENGINE_ENABLED","false").strip().lower()=="true" else 'brapi_pilot'
+        results[key] = 'ERROR: BRAPI refresh failed'
     try:
         results['cvm_fii_internal'] = _cvm_fii_internal_refresh()
     except Exception as exc:
