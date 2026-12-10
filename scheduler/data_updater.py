@@ -97,10 +97,9 @@ def update_stocks_br():
 
 
 def update_stocks_us():
-    df = _validate_dataframe(data_utils.get_data_usa(), 'TradingView US Stocks')
-    # Existing US metric mapping is pending dedicated remediation.
-    df = _calculate_graham_magic(df)
-    return _validate_saved_count(db.save_stocks(df, market='US'), 'US Stocks')
+    # Legacy database saver skips NULL updates and could preserve mislabeled values.
+    # Fail closed until authorized replacement data and migration are verified.
+    raise DataUpdateError("US legacy refresh withheld: verified market feed and migration required")
 
 
 def update_fiis():
@@ -131,9 +130,9 @@ def update_etfs_br():
 
 
 def update_etfs_us():
-    cols = ['ticker','price','liquidezmediadiaria']
-    df = _validate_dataframe(data_utils.get_data_usa_etfs(), 'TradingView US ETFs', cols)
-    return _validate_saved_count(db.save_etfs(df[cols], market='US'), 'US ETFs')
+    # Legacy database saver skips NULL updates and could preserve mislabeled values.
+    # Fail closed until authorized replacement data and migration are verified.
+    raise DataUpdateError("US legacy refresh withheld: verified market feed and migration required")
 
 
 def update_etfs():
