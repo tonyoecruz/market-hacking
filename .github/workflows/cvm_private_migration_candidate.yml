@@ -1,0 +1,43 @@
+name: SCOPE3 Private CVM Migration Candidate
+on:
+  push:
+    branches: ["ops/cvm-private-migration-candidate"]
+permissions:
+  contents: read
+jobs:
+  exact-migration-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-test-password
+          POSTGRES_DB: scope3_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test exact candidate atomically in disposable database
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA scope3_market_internal; REVOKE ALL ON SCHEMA scope3_market_internal FROM PUBLIC; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;'
+          for i in 1 2; do
+            docker exec -i "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -1 < database/sql/cvm_private_staging_candidate.sql
+            echo "PASS exact migration round $i"
+          done
+          q="SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='scope3_market_internal' AND c.relkind IN ('r','v')"
+          test "$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -At -c "$q")" = "3"
+          echo "PASS only three private CVM tables"
+          docker exec "$PG_CONTAINER" createdb -U postgres scope3_insecure
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_insecure -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA scope3_market_internal; GRANT USAGE ON SCHEMA scope3_market_internal TO PUBLIC;'
+          if docker exec -i "$PG_CONTAINER" psql -U postgres -d scope3_insecure -v ON_ERROR_STOP=1 -1 < database/sql/cvm_private_staging_candidate.sql; then
+            echo "FAIL insecure schema was accepted"; exit 1
+          fi
+          test "$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_insecure -At -c "$q")" = "0"
+          echo "PASS insecure schema rejected; zero new objects"
