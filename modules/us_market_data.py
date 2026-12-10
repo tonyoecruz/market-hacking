@@ -212,6 +212,8 @@ def refresh_if_due(db,enabled=False,contact=None,now=None):
     from sqlalchemy import text
     now=now or datetime.now(timezone.utc)
     client=SecClient(contact)
+    pause=db.get_setting("sec_us_pause_until")
+    if pause and datetime.fromisoformat(pause)>now: return "SKIPPED: SEC source cooldown"
     key="sec_us_last_registry_success"
     previous=db.get_setting(key)
     if previous and datetime.fromisoformat(previous)>now: raise ValueError("future registry timestamp")
@@ -221,8 +223,15 @@ def refresh_if_due(db,enabled=False,contact=None,now=None):
     with db.engine.connect() as c:
         c.execute(text("SELECT ticker FROM scope3_market_internal.us_sec_identity LIMIT 0"))
     db.set_setting(attempt,now.isoformat(),"SEC hourly reservation UTC")
+    def pause_on_limit(exc):
+        if exc.response is not None and exc.response.status_code in (403,429):
+            db.set_setting("sec_us_pause_until",(now+timedelta(days=1)).isoformat(),"SEC access cooldown UTC")
     if not previous or now-datetime.fromisoformat(previous)>=timedelta(days=7):
-        companies,funds=client.registries()
+        try:
+            companies,funds=client.registries()
+        except requests.HTTPError as exc:
+            pause_on_limit(exc)
+            raise
         persist_registry(db.engine,companies,funds,now)
         db.set_setting(key,now.isoformat(),"SEC registry success UTC")
     with db.engine.begin() as c:
@@ -233,18 +242,25 @@ def refresh_if_due(db,enabled=False,contact=None,now=None):
             GROUP BY cik ORDER BY min(last_attempt_at) NULLS FIRST,cik LIMIT 3"""),
             {"fresh":now-timedelta(days=8),"retry":now-timedelta(days=1),"due":now-timedelta(days=7)}).scalars().all()
     saved=0
+    valid=0
+    unavailable=0
     for identity in selected:
         with db.engine.begin() as c:
             c.execute(text("UPDATE scope3_market_internal.us_sec_identity SET last_attempt_at=:n WHERE registry='COMPANY' AND cik=:id"),{"n":now,"id":identity})
         try:
             result=client.company(identity,now.date())
         except requests.HTTPError as exc:
-            if exc.response is not None and exc.response.status_code==404: continue
+            if exc.response is not None and exc.response.status_code==404:
+                unavailable+=1
+                continue
+            pause_on_limit(exc)
             raise
         except ValueError:
+            unavailable+=1
             continue
+        valid+=1
         saved+=persist_fundamentals(db.engine,result,now)
-    return f"SUCCESS ({len(selected)} candidates; {saved} private writes)"
+    return f"{'PARTIAL' if unavailable else 'SUCCESS'} ({len(selected)} candidates; {valid} valid; {unavailable} unavailable; {saved} private writes)"
 
 def market_snapshot(record,today):
     """Trusted adapter attests rights, security identity and full cash history.
