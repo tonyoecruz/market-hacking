@@ -90,7 +90,7 @@ async def admin_login_page(request:Request):
         return RedirectResponse("/admin/dashboard",status_code=302,headers={"Cache-Control":"no-store"})
     if not _credential():
         return HTMLResponse("<!doctype html><html lang='pt-BR'><meta charset='utf-8'><title>SCOPE3 Admin</title><h1>Administração temporariamente indisponível</h1><p>Configuração segura necessária.</p></html>",status_code=503,headers={"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
-    return templates.TemplateResponse(request=request,name="admin/login.html",context={"title":"Admin Login"},headers={"Cache-Control":"no-store"})
+    return HTMLResponse("""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SCOPE3 — Administração</title><style>body{font:16px system-ui;background:#111827;color:#e5e7eb;margin:0;padding:24px}main{max-width:420px;margin:10vh auto}form{display:grid;gap:12px}input,button{font:inherit;padding:12px;border-radius:6px;border:1px solid #6b7280}button{background:#10b981;color:#10251e;cursor:pointer}label{display:block}</style></head><body><main><h1>Administração SCOPE3</h1><p>Acesso administrativo protegido.</p><form method="post" action="/admin/login"><label for="u">Usuário</label><input id="u" name="username" required autocomplete="username" maxlength="64"><label for="p">Senha</label><input id="p" name="password" type="password" required autocomplete="current-password" maxlength="256"><button type="submit">Entrar</button></form></main></body></html>""",headers={"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
 
 @router.post("/login")
 async def admin_login(request:Request):
@@ -104,7 +104,16 @@ async def admin_login(request:Request):
             raw.extend(chunk)
             if len(raw)>4096: raise HTTPException(status_code=413,detail="Invalid request")
         import json
-        data=json.loads(raw)
+        content_type=request.headers.get("content-type","").split(";",1)[0].lower()
+        is_form=content_type=="application/x-www-form-urlencoded"
+        if is_form:
+            from urllib.parse import parse_qs
+            fields=parse_qs(raw.decode("utf-8"),strict_parsing=True,max_num_fields=2)
+            if set(fields)!={"username","password"} or any(len(v)!=1 for v in fields.values()): raise ValueError()
+            data={k:v[0] for k,v in fields.items()}
+        elif content_type=="application/json":
+            data=json.loads(raw)
+        else: raise ValueError()
         if not isinstance(data,dict): raise ValueError()
     except (ValueError,TypeError):
         raise HTTPException(status_code=400,detail="Invalid request")
@@ -113,7 +122,7 @@ async def admin_login(request:Request):
     with _lock:
         admin_sessions.pop(request.cookies.get("admin_session"),None)
     token=create_session("admin")
-    response=JSONResponse({"status":"success","message":"Login successful","redirect":"/admin/dashboard"},headers={"Cache-Control":"no-store"})
+    response=RedirectResponse("/admin/dashboard",status_code=303,headers={"Cache-Control":"no-store"}) if is_form else JSONResponse({"status":"success","message":"Login successful","redirect":"/admin/dashboard"},headers={"Cache-Control":"no-store"})
     response.delete_cookie("admin_session",path="/",secure=True,httponly=True,samesite="strict")
     response.set_cookie("admin_session",token,httponly=True,secure=True,max_age=14400,samesite="strict",path="/admin")
     return response
