@@ -42,8 +42,9 @@ def finish_cycle(engine,ident,results=None):
 # Static SQL only. Each group is isolated so not-yet-deployed tables do not
 # make the entire dashboard unavailable. No raw errors, credentials or user data.
 QUERIES={
-"cvm":"""SELECT asset_type,count(*) total,max(fundamentals_as_of) latest_reference,
- max(fetched_at) latest_fetch FROM scope3_market_internal.cvm_fundamentals GROUP BY asset_type ORDER BY asset_type""",
+"cvm":"""SELECT asset_type,count(*) total,min(fundamentals_as_of) oldest_reference,max(fundamentals_as_of) latest_reference,
+ max(fetched_at) latest_fetch,count(*) FILTER(WHERE fundamentals_as_of<CURRENT_DATE-CASE WHEN asset_type='fiis' THEN 75 ELSE 150 END) age_review
+ FROM scope3_market_internal.cvm_fundamentals GROUP BY asset_type ORDER BY asset_type""",
 "accounting":"""SELECT payload->'fundamentals'->>'net_income_status' status,count(*) total
  FROM scope3_market_internal.cvm_fundamentals WHERE asset_type='stocks' GROUP BY 1 ORDER BY 2 DESC""",
 "valuation":"""SELECT valuation_status status,count(*) total FROM scope3_market_internal.stock_valuation_analytics GROUP BY 1 ORDER BY 2 DESC""",
@@ -77,7 +78,8 @@ QUERIES={
  FROM scope3_market_internal.brapi_request_ledger WHERE attempted_at>now()-interval '31 days'""",
 "brapi_state":"""SELECT last_status,CASE WHEN isfinite(paused_until) THEN paused_until END paused_until,last_list_success,list_count
  FROM scope3_market_internal.brapi_refresh_state WHERE singleton""",
-"legacy_coverage":"""SELECT market,count(*) total,count(price_as_of) timestamped,count(cagr_lucros) cagr,
+"legacy_coverage":"""SELECT market,count(*) total,count(price_as_of) timestamped,count(*) FILTER(WHERE price_as_of IS NULL) unknown_quote_time,
+ count(*) FILTER(WHERE price_as_of<now()-interval '5 days') quote_age_review,count(cagr_lucros) cagr,
  count(*) FILTER(WHERE ev_ebit=0) zero_ev,count(*) FILTER(WHERE roic>1) roic_scale_review,
  count(*) FILTER(WHERE dy>1) dy_scale_review FROM public.stocks GROUP BY market ORDER BY market""",
 "legacy_fii_coverage":"""SELECT count(*) total,count(price_as_of) timestamped,count(dy) dy_present,
@@ -91,6 +93,12 @@ QUERIES={
  WHEN error_message ILIKE '%timeout%' THEN 'TIMEOUT' WHEN error_message ILIKE '%no data%' THEN 'NO_DATA'
  ELSE 'ERROR' END END AS error_category
  FROM public.update_logs ORDER BY id DESC LIMIT 50""",
+"legacy_latest":"""SELECT DISTINCT ON (asset_type,market) asset_type,market,status,completed_at,records_updated
+ FROM public.update_logs ORDER BY asset_type,market,id DESC""",
+"cycle_latest":"""WITH recent AS (SELECT started_at,completed_at,outcomes FROM scope3_market_internal.data_health_cycles
+ WHERE completed_at IS NOT NULL ORDER BY started_at DESC LIMIT 200)
+ SELECT DISTINCT ON (o.key) o.key AS collector,o.value AS status,r.completed_at
+ FROM recent r CROSS JOIN LATERAL jsonb_each_text(r.outcomes) o ORDER BY o.key,r.started_at DESC""",
 "legacy_failures":"""SELECT asset_type,market,count(*) total,max(completed_at) latest
  FROM public.update_logs WHERE status='error' GROUP BY 1,2 ORDER BY 3 DESC""",
 "cycles":"""SELECT started_at,completed_at,status,outcomes FROM scope3_market_internal.data_health_cycles
