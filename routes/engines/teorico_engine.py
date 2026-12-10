@@ -93,8 +93,8 @@ def _model_bazin(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     dy = _safe(df, 'dy')
     price = _safe(df, 'price')
 
-    # Normalize DY (some dbs store as 0-1, others as 0-100)
-    dy_norm = dy.apply(lambda x: x / 100 if x > 5 else x)
+    # Input contract: ratios are decimal; no magnitude-based guessing
+    dy_norm = dy
     div_anual = dy_norm * price
     df['_preco_teto'] = div_anual / 0.06
     df['_upside'] = (df['_preco_teto'] / price - 1).where(price > 0)
@@ -143,7 +143,7 @@ def _model_dividendos(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     caveats = []
     dy = _safe(df, 'dy')
     # Normalize DY
-    dy_norm = dy.apply(lambda x: x / 100 if x > 5 else x)
+    dy_norm = dy
     df = df.copy()
     df['_dy_norm'] = dy_norm
     df = df[df['_dy_norm'] > 0.06].copy()
@@ -151,7 +151,7 @@ def _model_dividendos(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     # Payout filter 30–80% (now available in DB)
     if _col(df, 'payout'):
         payout = _safe(df[df['payout'] > 0], 'payout')
-        payout_norm = payout.apply(lambda x: x / 100 if x > 5 else x)
+        payout_norm = payout
         df = df.loc[df.index.isin(payout_norm.index)]
         df = df[(payout_norm >= 0.30) & (payout_norm <= 0.80)]
     else:
@@ -200,8 +200,8 @@ def _model_crescimento(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     df = df.copy()
     df = df[(df['pl'] > 0) & (df['cagr_lucros'] > 0)].copy()
     cagr = _safe(df, 'cagr_lucros')
-    # Normalize CAGR (some dbs store as decimal 0-1, others as percent)
-    cagr_pct = cagr.apply(lambda x: x if x > 1 else x * 100)
+    # Convert canonical decimal CAGR to percentage points for PEG
+    cagr_pct = cagr * 100
     df['_peg'] = df['pl'] / cagr_pct.replace(0, float('nan'))
     df = df.dropna(subset=['_peg'])
     df = df[df['_peg'] > 0]
@@ -223,7 +223,7 @@ def _model_rentabilidade(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     # Margem Líquida filter — real column now available
     if _col(df, 'margem_liquida'):
         ml = _safe(df, 'margem_liquida')
-        ml_norm = ml.apply(lambda x: x / 100 if x > 5 else x)  # handle % vs ratio
+        ml_norm = ml
         df = df[ml_norm > 0.10].copy()
     elif _col(df, 'roic'):
         df = df[df['roic'] > 0.10].copy()
@@ -262,7 +262,7 @@ def _model_gordon(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     price = _safe(df, 'price')
     df = df.copy()
 
-    dy_norm = dy.apply(lambda x: x / 100 if x > 5 else x)
+    dy_norm = dy
     div_proj = dy_norm * price
     df['_gordon'] = div_proj / (GORDON_K - GORDON_G)
     df['_upside'] = (df['_gordon'] / price - 1).where(price > 0)
