@@ -12,9 +12,9 @@ def income_diagnostic(total,parent,minority):
     t,p,m=map(decimal,(total,parent,minority))
     if None in (t,p,m): return "MISSING_ATTRIBUTION"
     residual=t-p-m
+    if t!=0 and p==m==0: return "ZERO_ATTRIBUTION"
     if abs(residual)<=max(Decimal(2000),abs(t)*Decimal(".00001")):
         return "RECONCILED_EXISTING_TOLERANCE"
-    if t!=0 and p==m==0: return "ZERO_ATTRIBUTION"
     if abs(residual)<=3000: return "SMALL_RESIDUAL_REVIEW"
     return "OTHER_RESIDUAL_REVIEW"
 
