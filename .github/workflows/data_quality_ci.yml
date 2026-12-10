@@ -1,7 +1,7 @@
 name: SCOPE3 Data Quality CI
 on:
   push:
-    branches: ["scope3/data-quality-ci"]
+    branches: ["main", "scope3/data-quality-ci"]
   pull_request:
     branches: ["main"]
 permissions:
