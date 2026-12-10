@@ -169,14 +169,10 @@ def _model_valor(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     Sort    : Ascending EV/EBITDA, then ascending P/VP
     """
     caveats = []
-    # Use real EV/EBITDA if available, fall back to EV/EBIT
-    if _col(df, 'ev_ebitda'):
-        ev_col = 'ev_ebitda'
-    else:
-        ev_col = 'ev_ebit'
-        caveats.append('EV/EBITDA não disponível — usando EV/EBIT como proxy.')
-
-    df = df[_safe(df, ev_col) > 0].copy()
+    ev_col = 'ev_ebitda'
+    if not _col(df, ev_col) or not _col(df, 'pvp'):
+        return df.head(0), {}, ['EV/EBITDA e P/VP são obrigatórios; nenhum proxy utilizado.']
+    df = df[(_safe(df, ev_col) > 0) & (_safe(df, 'pvp') > 0)].copy()
     df['_rank_evb'] = _safe(df, ev_col).rank(ascending=True, method='min')
     df['_rank_pvp'] = _safe(df, 'pvp').rank(ascending=True, method='min', na_option='bottom')
     df['_score'] = df['_rank_evb'] + df['_rank_pvp']
@@ -220,25 +216,12 @@ def _model_rentabilidade(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     caveats = []
     df = df.copy()
 
-    # Margem Líquida filter — real column now available
-    if _col(df, 'margem_liquida'):
-        ml = _safe(df, 'margem_liquida')
-        ml_norm = ml
-        df = df[ml_norm > 0.10].copy()
-    elif _col(df, 'roic'):
-        df = df[df['roic'] > 0.10].copy()
-        caveats.append('Margem Líquida indisponível nesta atualização — usando ROIC > 10% como proxy.')
-    else:
-        caveats.append('Filtro de Margem Líquida omitido — dado não disponível.')
-
-    # DívLiq/EBITDA < 2 — real column now available
-    if _col(df, 'div_liq_ebitda'):
-        df = df[_safe(df, 'div_liq_ebitda').fillna(999) < 2].copy()
-    elif _col(df, 'div_pat'):
-        df = df[df['div_pat'].fillna(999) < 2].copy()
-        caveats.append('Dív.Líq/EBITDA indisponível nesta atualização — usando Dív/Patrim. como proxy.')
-    else:
-        caveats.append('Filtro de Dív.Líq/EBITDA omitido — dado não disponível.')
+    required = ('margem_liquida', 'div_liq_ebitda', 'roe', 'roic')
+    if not all(_col(df, col) for col in required):
+        return df.head(0), {}, ['Indicadores obrigatórios de rentabilidade ausentes; nenhum proxy utilizado.']
+    valid = (_safe(df, 'margem_liquida') > 0.10) & (_safe(df, 'div_liq_ebitda') < 2)
+    valid &= _safe(df, 'roe').notna() & _safe(df, 'roic').notna()
+    df = df.loc[valid].copy()
 
     df['_rank_roe']  = _safe(df, 'roe').rank(ascending=False, method='min', na_option='bottom')
     df['_rank_roic'] = _safe(df, 'roic').rank(ascending=False, method='min', na_option='bottom')
@@ -345,12 +328,6 @@ def apply_teorico_mode(
 
     df = df_universe.copy()
 
-    # Ensure ROE computed
-    if 'roe' not in df.columns:
-        lpa = pd.to_numeric(df.get('lpa', float('nan')), errors='coerce')
-        vpa = pd.to_numeric(df.get('vpa', float('nan')), errors='coerce')
-        df['roe'] = lpa / vpa.replace(0, float('nan'))
-
     try:
         df_ranked, score_col, caveats = model_fn(df)
     except Exception as e:
@@ -358,9 +335,7 @@ def apply_teorico_mode(
         return df_universe.head(0), {}, [f"Erro ao executar modelo: {str(e)}"]
 
     # Post-hoc liquidity filter
-    if min_liq > 0 and 'liquidezmediadiaria' in df_ranked.columns:
-        df_ranked = df_ranked[
-            df_ranked['liquidezmediadiaria'].fillna(0) >= min_liq
-        ]
+    if min_liq > 0:
+        df_ranked = df_ranked[_safe(df_ranked, 'liquidezmediadiaria') >= min_liq]
 
     return df_ranked.head(100), score_col, caveats
