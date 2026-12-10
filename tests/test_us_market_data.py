@@ -81,6 +81,30 @@ class ParserTests(unittest.TestCase):
         r=market(asset_type="etf",etf_classification_verified=True)
         r["events"].append(dict(r["events"][0],id="2",type="RETURN_OF_CAPITAL",gross_per_current_share="90"))
         self.assertEqual(Decimal(market_snapshot(r,ASOF)["dy_ttm"]),Decimal(".05"))
+    def test_noncalendar_fiscal_ttm(self):
+        from modules.us_market_data import ttm, facts
+        d=fixture()
+        rows=[fact(100,"2025-09-30","2024-10-01","2025-11-01","10-K"),
+              fact(90,"2026-06-30","2025-10-01"),fact(70,"2025-06-30","2024-10-01")]
+        d["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"]=rows
+        self.assertEqual(ttm(facts(d,"NetIncomeLoss",ASOF),"2026-06-30")["value"],"120")
+    def test_sec_rate_limit_cooldown(self):
+        from unittest.mock import MagicMock,patch
+        import requests
+        db=MagicMock()
+        db.engine.dialect.name="postgresql"
+        settings={}
+        db.get_setting.side_effect=settings.get
+        db.set_setting.side_effect=lambda k,v,*args:settings.__setitem__(k,v)
+        response=requests.Response()
+        response.status_code=429
+        with patch("modules.us_market_data.SecClient") as client:
+            client.return_value.registries.side_effect=requests.HTTPError(response=response)
+            with self.assertRaises(requests.HTTPError):
+                refresh_if_due(db,True,"test@example.invalid",NOW)
+            from datetime import timedelta
+            self.assertTrue(refresh_if_due(db,True,"test@example.invalid",NOW+timedelta(hours=2)).startswith("SKIPPED: SEC source cooldown"))
+            self.assertEqual(client.return_value.registries.call_count,1)
     def test_disabled(self):
         from unittest.mock import MagicMock
         db=MagicMock()
