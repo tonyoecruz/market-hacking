@@ -1,0 +1,58 @@
+name: SCOPE3 CVM Readiness Validation
+on:
+  push:
+    branches: ["ops/cvm-readiness-validation"]
+permissions:
+  contents: read
+jobs:
+  production-monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ae00af66a80ac3640df13448d4cef9b37a26e0dd
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/production_monitor.py
+  cvm-read-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        collector: [fii, stock, yield]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.34.2
+      - name: Fetch official data and verify private snapshots only
+        env:
+          COLLECTOR: ${{ matrix.collector }}
+        run: |
+          python - <<'PY'
+          import os,json,resource
+          from datetime import datetime,timezone,date
+          from modules import cvm_fii_refresh,cvm_stock_refresh,cvm_fii_yield_history
+          name=os.environ["COLLECTOR"]
+          today=datetime.now(timezone.utc).date()
+          module={"fii":cvm_fii_refresh,"stock":cvm_stock_refresh,"yield":cvm_fii_yield_history}[name]
+          rows,summary=module.collect(today.year,as_of=today)
+          assert rows and len(rows)==summary["records"]
+          assert summary["publication_allowed"] is False
+          keys=[(r["cnpj"],r["reference_date"]) if name=="yield" else r["cnpj"] for r in rows]
+          assert len(set(keys))==len(keys),"Duplicate identity"
+          assert all(len(r["cnpj"])==14 and r["cnpj"].isdigit() for r in rows)
+          assert all(date.fromisoformat(str(r["reference_date"]))<=today for r in rows)
+          assert all(int(r["document_version"])>=1 for r in rows)
+          print("PASS",name,"official live collection; unique identity and valid dates; publication disabled")
+          print("SUMMARY",json.dumps(summary,default=str,sort_keys=True))
+          print("PEAK_RSS_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+          PY
