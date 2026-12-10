@@ -70,3 +70,23 @@ jobs:
           PY
       - name: Production readiness and collector gates
         run: python -m unittest discover -s tests -p test_production_readiness.py
+      - name: External monitor regression tests
+        run: python -m unittest discover -s tests -p test_production_monitor.py
+
+  security-release-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: ${{ always() }}
+    needs: [admin-security, app-smoke]
+    steps:
+      - name: Require every dependency to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          results=json.loads(os.environ["RESULTS"])
+          if not results or any(job["result"]!="success" for job in results.values()):
+              raise SystemExit("RELEASE BLOCKED: required CI job failed, cancelled or skipped")
+          print("RELEASE CHECKS PASSED")
+          PY
