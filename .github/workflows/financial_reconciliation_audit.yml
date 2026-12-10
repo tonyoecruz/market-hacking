@@ -1,0 +1,42 @@
+name: SCOPE3 Financial Reconciliation Audit
+on:
+  push:
+    branches: ["ops/financial-reconciliation-audit"]
+permissions:
+  contents: read
+jobs:
+  merge-tree-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare exact reviewed commits and confirm no main change lost
+        run: |
+          python - <<'PY'
+          import subprocess
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          fin="ea1e7704e855b4b3564ebdc5e5cabf4ac3b22c9a"
+          main="ae00af66a80ac3640df13448d4cef9b37a26e0dd"
+          assert git("rev-parse","origin/main")==main
+          assert git("rev-parse","origin/scope3/data-quality-ci")==fin
+          base=git("merge-base",fin,main)
+          paths=git("diff","--name-only",base,main).splitlines()
+          workflow=".github/workflows/admin_security_hotfix.yml"
+          for path in paths:
+              if path==workflow:
+                  old=git("show",main+":"+path)
+                  new=git("show",fin+":"+path)
+                  expected=old.replace("      - name: External monitor regression tests", "      - name: Production readiness and collector gates\n        run: python -m unittest discover -s tests -p test_production_readiness.py\n\n      - name: External monitor regression tests")
+                  # Permit the same extra test step at a different position, and no other change.
+                  actual=new.replace("      - name: Production readiness and collector gates\n        run: python -m unittest discover -s tests -p test_production_readiness.py\n","")
+                  assert [x for x in actual.splitlines() if x.strip()]==[x for x in old.splitlines() if x.strip()],path
+              else:
+                  assert git("rev-parse",main+":"+path)==git("rev-parse",fin+":"+path),path
+              print("PRESERVED",path)
+          print("MAIN_CHANGES_PRESERVED",len(paths))
+          print("FINANCIAL_TREE_SHA",git("rev-parse",fin+"^{tree}"))
+          PY
