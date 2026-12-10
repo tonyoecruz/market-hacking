@@ -187,3 +187,15 @@ def refresh(engine,enabled=False,token=None,clock=None,transport=fetch):
         return {"status":finish(engine,reservation,clock(),error=FetchError("INVALID_RESPONSE"))}
     return {"status":finish(engine,reservation,fetched,result=result),"endpoint":endpoint,
             "records":len(result) if endpoint=="LIST" else 1,"publication_allowed":False}
+
+if __name__=="__main__":
+    # One documented public list request, no token, no DB writes.
+    from collections import Counter
+    data=fetch("LIST",None,None)
+    rows=parse_list(data)
+    print("[BRAPI MARKET LIST]",json.dumps({
+        "returned_items":len(data["stocks"]),"supported_assets":len(rows),
+        "by_subtype":dict(Counter(r["subtype"] for r in rows)),
+        "with_positive_price":sum(r["price"] is not None for r in rows),
+        "per_asset_quote_timestamp_verified":0,"cap_reached":len(data["stocks"])==2000,
+        "publication_allowed":False}))
