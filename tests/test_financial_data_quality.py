@@ -50,4 +50,37 @@ class QualityTests(unittest.TestCase):
         p={"consolidated_net_income":D(335244000),"parent_net_income":D(0),"noncontrolling_net_income":D(0)}
         self.assertEqual(_income_status(p),"INCONSISTENT")
         self.assertIsNone(_ttm("parent_net_income",[p,p,p]))
+    def test_small_zero_attribution_not_valid(self):
+        from modules.cvm_fundamentals import _income_status
+        self.assertEqual(income_diagnostic(1000,0,0),"ZERO_ATTRIBUTION")
+        self.assertEqual(_income_status({"consolidated_net_income":D(1000),"parent_net_income":D(0),"noncontrolling_net_income":D(0)}),"INCONSISTENT")
+    def test_no_valuation_proxy(self):
+        import pandas as pd
+        from routes.engines.teorico_engine import _model_valor,_model_rentabilidade
+        df=pd.DataFrame({"ticker":["A"],"ev_ebit":[5],"pvp":[1],"roic":[.2],"roe":[.2],"div_pat":[.1]})
+        self.assertTrue(_model_valor(df)[0].empty)
+        self.assertTrue(_model_rentabilidade(df)[0].empty)
+    def test_legacy_us_mapping_and_write_guard(self):
+        import ast
+        from pathlib import Path
+        import pandas as pd
+        from unittest.mock import MagicMock
+        tree=ast.parse(Path("data_utils.py").read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="get_data_usa")
+        requests=MagicMock()
+        requests.post.return_value.json.return_value={"data":[{"d":["TEST",10,200000,100000000,5,2,9,15,2,1,10]}]}
+        env={"requests":requests,"pd":pd,"logger":MagicMock()}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"legacy_mapping","exec"),env)
+        row=env["get_data_usa"]().iloc[0]
+        self.assertEqual(row["ev_ebitda"],9)
+        self.assertIsNone(row["ev_ebit"])
+        self.assertIsNone(row["liquidezmediadiaria"])
+        self.assertEqual(row["daily_turnover_proxy"],2000000)
+        self.assertIsNone(row["roic"])
+        tree=ast.parse(Path("scheduler/data_updater.py").read_text())
+        for name in ("update_stocks_us","update_etfs_us"):
+            node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
+            env={"DataUpdateError":RuntimeError}
+            exec(compile(ast.Module(body=[node],type_ignores=[]),"legacy_guard","exec"),env)
+            with self.assertRaises(RuntimeError): env[name]()
 if __name__=="__main__": unittest.main()
