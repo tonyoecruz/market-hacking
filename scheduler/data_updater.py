@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import pandas as pd
 import numpy as np
 from sqlalchemy import text
+from modules.production_controls import collectors_enabled, legacy_allowed, flag
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import data_utils
@@ -85,6 +86,7 @@ def _calculate_graham_magic(df):
 
 
 def update_stocks_br():
+    if not legacy_allowed("stocks_br"): raise DataUpdateError("Legacy collector disabled")
     df = _validate_dataframe(data_utils.get_data_acoes(), 'StatusInvest BR Stocks')
     df['IsETF'] = df.ticker.apply(data_utils.is_likely_etf)
     df = _validate_dataframe(df[~df.IsETF], 'BR Stocks')
@@ -103,11 +105,13 @@ def update_stocks_us():
 
 
 def update_fiis():
+    if not legacy_allowed("fiis"): raise DataUpdateError("Legacy collector disabled")
     df = _validate_dataframe(data_utils.get_data_fiis(), 'StatusInvest FIIs')
     return _validate_saved_count(db.save_fiis(df, market='BR'), 'FIIs')
 
 
 def update_etfs_br():
+    if not legacy_allowed("etfs_br"): raise DataUpdateError("Legacy collector disabled")
     import yfinance as yf
     symbols = list(dict.fromkeys(data_utils.KNOWN_ETFS))
     batch = yf.download([f'{t}.SA' for t in symbols], period='5d', interval='1d',
@@ -249,6 +253,7 @@ def _cvm_fii_internal_refresh():
     return f"SUCCESS ({len(rows)} collected; {saved} private writes)"
 
 def update_all_data():
+    if not collectors_enabled(): return {'status':'SKIPPED: master collector switch disabled'}
     with _cycle_lock() as acquired:
         if not acquired:
             logger.warning('Market update skipped: another cycle is running')
@@ -281,8 +286,10 @@ def _update_all_data_locked():
             results['brapi_market_internal'] = refresh(
                 db.engine,enabled=True,token=os.getenv("BRAPI_TOKEN","").strip())
             results['brapi_pilot'] = "SKIPPED: consolidated budget engine enabled"
-        else:
+        elif flag('SCOPE3_BRAPI_PILOT_ENABLED'):
             results['brapi_pilot'] = _brapi_pilot()
+        else:
+            results['brapi_pilot'] = 'SKIPPED: pilot disabled'
     except Exception as exc:
         logger.error('[BRAPI INTERNAL] failed: %s', type(exc).__name__)
         key = 'brapi_market_internal' if os.getenv("BRAPI_MARKET_ENGINE_ENABLED","false").strip().lower()=="true" else 'brapi_pilot'
@@ -343,15 +350,17 @@ def _update_all_data_locked():
             ('fiis','fiis','BR',update_fiis),
             ('etfs_br','etfs','BR',update_etfs_br),
             ('etfs_us','etfs','US',update_etfs_us)]
-    details = {name:_run_update(name, kind, market, fn) for name,kind,market,fn in jobs}
+    details = {name:(_run_update(name, kind, market, fn) if legacy_allowed(name) and market!='US' else {'success':False,'count':0,'message':'SKIPPED: legacy collector withheld'}) for name,kind,market,fn in jobs}
     results.update({name:result['message'] for name,result in details.items()})
     a,b = details['etfs_br'],details['etfs_us']
     total = a['count']+b['count']
-    results['etfs'] = f'SUCCESS ({total})' if a['success'] and b['success'] else (f'PARTIAL ({total})' if total else 'ERROR: No ETFs updated')
-    successful = sum(r['success'] for r in details.values())
-    logger.info('Market update status: %s; collectors=%s/%s; records=%s; results=%s',
-                'SUCCESS' if successful==len(jobs) else 'PARTIAL' if successful else 'ERROR',
-                successful,len(jobs),sum(r['count'] for r in details.values()),results)
+    results['etfs'] = f'SUCCESS ({total})' if a['success'] and b['success'] else (f'PARTIAL ({total})' if total else 'SKIPPED: ETF collectors withheld' if all(x['message'].startswith('SKIPPED') for x in (a,b)) else 'ERROR: No ETFs updated')
+    from modules.data_health_center import outcome
+    statuses = {name:outcome(value) for name,value in results.items()}
+    failed = sorted(name for name,value in statuses.items() if name!='etfs' and value not in ('SUCCESS','SKIPPED','SKIPPED_BUDGET_OR_CACHE','DISABLED'))
+    if failed:
+        logger.warning("SCOPE3_COLLECTOR_ALERT failed_jobs=%s",','.join(failed))
+    logger.info("Market cycle outcomes: %s",statuses)
     return results
 
 
