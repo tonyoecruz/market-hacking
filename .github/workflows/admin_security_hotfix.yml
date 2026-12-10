@@ -54,9 +54,13 @@ jobs:
         run: |
           python - <<'PY'
           from fastapi.testclient import TestClient
-          from main import app
+          from main import app, startup_state
           client=TestClient(app,base_url="https://scope3.com.br")
           assert client.get("/health").status_code==200
+          assert client.get("/ready").status_code==503
+          startup_state.set_ready(True)
+          assert client.get("/ready").status_code==200
+          startup_state.set_ready(False)
           assert client.get("/").status_code==200
           assert client.get("/auth/login").status_code==200
           assert client.get("/admin/login").status_code==503
