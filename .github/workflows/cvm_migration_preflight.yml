@@ -1,0 +1,58 @@
+name: SCOPE3 CVM Migration Preflight
+on:
+  push:
+    branches: ["ops/cvm-migration-preflight"]
+permissions:
+  contents: read
+jobs:
+  schema-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-test-password
+          POSTGRES_DB: scope3_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install psycopg2-binary==2.9.13
+      - name: Apply reviewed SQL twice and check private constraints
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import psycopg2
+          from psycopg2 import sql
+          conn=psycopg2.connect(host="localhost",port=5432,dbname="scope3_test",user="postgres",password="ci-only-test-password")
+          conn.autocommit=True
+          cur=conn.cursor()
+          cur.execute("CREATE SCHEMA scope3_market_internal; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS;")
+          files=["cvm_fii_latest.sql","cvm_stock_latest.sql","dividend_yield_engine.sql"]
+          for attempt in range(2):
+              for name in files:
+                  cur.execute(Path("database/sql",name).read_text())
+              print("PASS migration round",attempt+1)
+          names=["cvm_fii_latest","cvm_stock_latest","cvm_fii_monthly_yield_history"]
+          for name in names:
+              fq="scope3_market_internal."+name
+              cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid=%s::regclass",(fq,))
+              assert cur.fetchone()==(True,),name
+              for role in ("anon","authenticated","service_role"):
+                  for privilege in ("SELECT","INSERT","UPDATE","DELETE","TRUNCATE","REFERENCES","TRIGGER"):
+                      cur.execute("SELECT has_table_privilege(%s,%s,%s)",(role,fq,privilege))
+                      assert cur.fetchone()==(False,),(name,role,privilege)
+              cur.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=%s::regclass AND contype='c'",(fq,))
+              assert any("NOT publication_allowed" in r[0] for r in cur.fetchall()),name
+              cur.execute(sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier("scope3_market_internal"),sql.Identifier(name)))
+              assert cur.fetchone()==(0,),name
+              print("PASS private RLS, grants, publication constraint and empty state",name)
+          print("PASS isolated PostgreSQL 17 preflight; no production access")
+          PY
