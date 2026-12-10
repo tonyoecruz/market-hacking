@@ -24,6 +24,8 @@ jobs:
         run: python -m modules.cvm_fii_refresh
       - name: Read-only BRAPI dividend demo capability probe (no token)
         run: python -m modules.brapi_dividend_probe
+      - name: Read-only BRAPI bulk list capability probe (no token)
+        run: python -m modules.brapi_market_data
 
   fii-persistence-tests:
     runs-on: ubuntu-latest
