@@ -19,6 +19,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install pandas==2.2.3 numpy==1.26.4 requests==2.32.5
       - run: python -m unittest discover -s tests -p test_spreadsheet_data_quality.py
+      - run: python -m unittest discover -s tests -p test_financial_data_quality.py
       - run: python -m unittest discover -s tests -p test_cvm_fii_refresh.py
       - name: Live CVM FII source integration (read only)
         run: python -m modules.cvm_fii_refresh
