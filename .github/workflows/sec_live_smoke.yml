@@ -1,0 +1,39 @@
+name: SCOPE3 SEC live smoke
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sec-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.32.5
+      - name: Verify official SEC registries and a bounded issuer pilot
+        env:
+          SEC_CONTACT_EMAIL: ${{ secrets.SEC_CONTACT_EMAIL }}
+        run: |
+          python - <<'PY'
+          import os, json
+          from datetime import datetime, timezone
+          from modules.us_market_data import SecClient
+          contact=os.environ.get("SEC_CONTACT_EMAIL","").strip()
+          if not contact:
+              print("SKIPPED: approved SEC contact not configured")
+              raise SystemExit(0)
+          client=SecClient(contact)
+          companies,funds=client.registries()
+          print(json.dumps({"companies":len(companies),"registered_fund_symbols":len(funds)}))
+          for ticker in ("AAPL","MSFT","NVDA"):
+              match=[r for r in companies if r["ticker"]==ticker]
+              if len(match)!=1:
+                  raise ValueError("pilot identity unavailable")
+              r=client.company(match[0]["cik"],datetime.now(timezone.utc).date())
+              print(json.dumps({"ticker":ticker,"reference":r["reference_date"],"balance_status":r["balance_status"],"available_metrics":[k for k,v in r["metrics"].items() if v is not None]}))
+          PY
