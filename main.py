@@ -65,6 +65,8 @@ app.include_router(admin.router, prefix="/admin", tags=["Admin"])
 app.include_router(admin_auth.router, prefix="/admin", tags=["Admin Auth"])
 app.include_router(admin_panel.router, prefix="/admin", tags=["Admin Panel"])
 app.include_router(admin_logs.router, prefix="/admin", tags=["Admin Logs"])
+from routes import data_health
+app.include_router(data_health.router, prefix="/admin", tags=["Data Health"])
 app.include_router(renda_fixa.router, prefix="/renda-fixa", tags=["Renda Fixa"])
 app.include_router(payment.router, prefix="/payment", tags=["Payment"])
 
