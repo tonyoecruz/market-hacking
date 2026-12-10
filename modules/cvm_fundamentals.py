@@ -235,6 +235,8 @@ def _income_status(record, suffix=''):
     total, parent, minority = (record.get(k + suffix) for k in INCOME_PARTS)
     if any(v is None for v in (total, parent, minority)):
         return 'INCOMPLETE'
+    if total != 0 and parent == minority == 0:
+        return 'INCONSISTENT'
     return 'VALID' if _close(total, parent + minority) else 'INCONSISTENT'
 
 
