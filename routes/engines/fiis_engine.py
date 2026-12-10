@@ -40,9 +40,9 @@ def _norm(s: pd.Series) -> pd.Series:
 
 
 def _dy_pct(df: pd.DataFrame) -> pd.Series:
-    """Normalize DY to percentage (0.08 → 8.0, 8.0 stays 8.0)."""
+    """Convert canonical decimal DY to percentage points."""
     dy = _safe(df, 'dy')
-    return dy.apply(lambda x: x * 100 if 0 < x < 1 else x)
+    return dy * 100
 
 
 def _quality_score(df: pd.DataFrame) -> pd.Series:
@@ -100,7 +100,7 @@ def _model_renda_constante(df: pd.DataFrame) -> tuple:
     # Vacância filter
     if _col(df, 'vacancia'):
         vac = _safe(df, 'vacancia')
-        vac_norm = vac.apply(lambda x: x / 100 if x > 1 else x)
+        vac_norm = vac
         df = df[vac_norm < 0.15]
     else:
         caveats.append("Vacância Física não disponível — filtro omitido.")
@@ -186,7 +186,7 @@ def _model_bazin_fii(df: pd.DataFrame) -> tuple:
     price = _safe(df, 'price')
 
     # Normalize DY to decimal
-    dy_dec = dy.apply(lambda x: x / 100 if x > 1 else x)
+    dy_dec = dy
 
     # Annual dividend = DY_decimal * Price
     div_anual = dy_dec * price
@@ -291,7 +291,7 @@ def _model_qualidade_premium(df: pd.DataFrame) -> tuple:
     # Vacancy filter
     if _col(df, 'vacancia'):
         vac = _safe(df, 'vacancia')
-        vac_norm = vac.apply(lambda x: x / 100 if x > 1 else x)
+        vac_norm = vac
         df = df[vac_norm < 0.10]
     else:
         caveats.append("Vacância Física não disponível — filtro omitido.")
