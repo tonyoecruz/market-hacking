@@ -24,7 +24,7 @@ LABELS={
 "legacy_coverage":"Ações — cobertura legada","legacy_fii_coverage":"FIIs — cobertura legada",
 "legacy_etf_coverage":"ETFs — cobertura legada","blocked_sample":"Ativos bloqueados — amostra de 50",
 "legacy_history":"Histórico legado — últimos 50 registros","legacy_failures":"Falhas legadas — agregadas",
-"cycles":"Novos ciclos — últimos 50"}
+"cycles":"Novos ciclos — últimos 50","legacy_latest":"Último resultado por coletor legado","cycle_latest":"Último resultado por novo coletor"}
 def get_health():
     from database.db_manager import db_manager
     return snapshot(db_manager.engine)
