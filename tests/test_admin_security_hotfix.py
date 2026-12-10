@@ -123,6 +123,44 @@ class DBTests(unittest.TestCase):
             for role in ("anon","authenticated","service_role"):
                 for table in ("admin_auth_state","data_health_cycles"):
                     self.assertFalse(c.execute(text("SELECT has_table_privilege(:r,:t,'SELECT')"),{"r":role,"t":"scope3_market_internal."+table}).scalar())
+    def test_health_failure_and_absolute_timeout(self):
+        self.assertEqual(self.login().status_code,200)
+        with patch("routes.data_health.get_health",side_effect=RuntimeError("fixture secret")):
+            page=self.client.get("/admin/data-health")
+            self.assertEqual(page.status_code,503)
+            self.assertNotIn("fixture secret",page.text)
+        with self.engine.begin() as c:
+            c.execute(text("UPDATE scope3_market_internal.admin_auth_state SET created_at=now()-interval '121 minutes'"))
+        self.assertEqual(self.client.get("/admin/verify").status_code,401)
+    def test_wrong_role_or_missing_mfa(self):
+        self.assertEqual(self.login().status_code,200)
+        for session in ({"role":"viewer","mfa_verified":True},{"role":"super_admin","mfa_verified":False}):
+            with patch.object(self.store,"session",return_value=session):
+                self.assertEqual(self.client.get("/admin/data-health").status_code,403)
+    def test_legacy_monitoring_protected(self):
+        import types
+        db=MagicMock()
+        fake_db=types.ModuleType("database.db_manager")
+        fake_db.DatabaseManager=lambda:db
+        fake_scheduler=types.ModuleType("scheduler.scheduler")
+        fake_scheduler.get_scheduler_status=lambda:{"status":"fixture"}
+        env={}
+        with patch.dict("sys.modules",{"database.db_manager":fake_db,"scheduler.scheduler":fake_scheduler}):
+            exec(compile(Path("routes/admin.py").read_text(),"routes/admin.py","exec"),env)
+        app=FastAPI()
+        app.include_router(env["router"],prefix="/admin")
+        client=TestClient(app,base_url="https://scope3.com.br")
+        self.assertEqual(client.get("/admin/status").status_code,401)
+        self.assertEqual(client.get("/admin/logs").status_code,401)
+        db.get_stats.assert_not_called()
+        db.get_update_logs.assert_not_called()
+        self.assertEqual(self.login().status_code,200)
+        client.cookies.set(admin_auth.COOKIE,self.client.cookies.get(admin_auth.COOKIE))
+        db.get_update_logs.return_value=[{"asset_type":"stocks","status":"error","error_message":"fixture secret"}]
+        result=client.get("/admin/logs?limit=10")
+        self.assertEqual(result.status_code,200)
+        self.assertNotIn("fixture secret",result.text)
+        self.assertEqual(client.get("/admin/logs?limit=51").status_code,422)
     def test_store_outage_fails_closed(self):
         with patch("routes.admin_auth.store",side_effect=RuntimeError("fixture sensitive")):
             r=self.login()
