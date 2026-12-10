@@ -58,6 +58,15 @@ class AuthTests(unittest.TestCase):
             self.assertEqual(self.client.get("/admin/"+path).status_code,404)
         self.assertEqual(self.client.post("/admin/logout",headers=ORIGIN).status_code,200)
         self.assertEqual(self.client.get("/admin/dashboard").status_code,401)
+    def test_native_form_no_external_scripts(self):
+        page=self.client.get("/admin/login")
+        self.assertEqual(page.status_code,200)
+        self.assertNotIn("<script",page.text)
+        self.assertIn("form-action 'self'",page.headers["content-security-policy"])
+        r=self.client.post("/admin/login",data={"username":"admin","password":PASSWORD},headers=ORIGIN,follow_redirects=False)
+        self.assertEqual(r.status_code,303)
+        self.assertEqual(r.headers["location"],"/admin/dashboard")
+        self.assertEqual(self.client.get("/admin/dashboard").status_code,200)
     def test_origin(self):
         for headers in ({},{"Origin":"https://attacker.invalid"}):
             r=self.client.post("/admin/login",json={"username":"admin","password":PASSWORD},headers=headers)
