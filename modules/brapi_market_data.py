@@ -70,6 +70,7 @@ def retry_seconds(value,now):
         except (ValueError,TypeError,OverflowError): return 0
 
 def fetch(endpoint,ticker,token):
+    if endpoint not in ("LIST","QUOTE"): raise ValueError("invalid endpoint")
     if endpoint=="QUOTE" and (not symbol(ticker) or not token): raise ValueError("quote configuration")
     headers={"Accept":"application/json","User-Agent":"SCOPE3/2.0"}
     if endpoint=="QUOTE": headers["Authorization"]="Bearer "+token
@@ -115,7 +116,7 @@ def reserve(engine,now,token_available):
             if not ticker: return None
             c.execute(text("""UPDATE scope3_market_internal.brapi_market_cache
                 SET last_attempt=:n,next_attempt=:next WHERE ticker=:t"""),
-                {"n":now,"next":now+timedelta(hours=4 if ticker in PRIORITY else 72),"t":ticker})
+                {"n":now,"next":now+timedelta(hours=12 if ticker in PRIORITY else 72),"t":ticker})
         else: return None
         rid=c.execute(text("""INSERT INTO scope3_market_internal.brapi_request_ledger(attempted_at,endpoint,ticker)
             VALUES(:n,:e,:t) RETURNING id"""),{"n":now,"e":endpoint,"t":ticker}).scalar_one()
