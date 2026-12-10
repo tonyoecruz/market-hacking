@@ -88,6 +88,8 @@ def verify_admin_session(request:Request):
 async def admin_login_page(request:Request):
     if get_session(request.cookies.get("admin_session")):
         return RedirectResponse("/admin/dashboard",status_code=302,headers={"Cache-Control":"no-store"})
+    if not _credential():
+        return HTMLResponse("<!doctype html><html lang='pt-BR'><meta charset='utf-8'><title>SCOPE3 Admin</title><h1>Administração temporariamente indisponível</h1><p>Configuração segura necessária.</p></html>",status_code=503,headers={"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
     return templates.TemplateResponse(request=request,name="admin/login.html",context={"title":"Admin Login"},headers={"Cache-Control":"no-store"})
 
 @router.post("/login")
