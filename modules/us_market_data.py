@@ -167,3 +167,81 @@ class SecClient:
         data=self.get("https://data.sec.gov/api/xbrl/companyfacts/CIK"+identity+".json")
         if cik(data["cik"])!=identity: raise ValueError("CIK mismatch")
         return fundamentals(data,as_of)
+
+def persist_registry(engine,companies,funds,now):
+    from sqlalchemy import text
+    if not companies or not funds: raise ValueError("empty registry")
+    with engine.begin() as c:
+        c.execute(text("SELECT pg_advisory_xact_lock(731029458)"))
+        stmt=text("""INSERT INTO scope3_market_internal.us_sec_identity AS old
+            (registry,ticker,cik,payload,last_seen_at) VALUES(:registry,:ticker,:cik,CAST(:payload AS jsonb),:n)
+            ON CONFLICT(registry,ticker) DO UPDATE SET cik=EXCLUDED.cik,payload=EXCLUDED.payload,
+            last_seen_at=EXCLUDED.last_seen_at,
+            last_attempt_at=CASE WHEN old.cik=EXCLUDED.cik AND old.payload=EXCLUDED.payload THEN old.last_attempt_at END,
+            last_success_at=CASE WHEN old.cik=EXCLUDED.cik AND old.payload=EXCLUDED.payload THEN old.last_success_at END
+            WHERE old.last_seen_at<=EXCLUDED.last_seen_at""")
+        for kind,rows in (("COMPANY",companies),("FUND",funds)):
+            for start in range(0,len(rows),500):
+                c.execute(stmt,[{"registry":kind,"ticker":r["ticker"],"cik":r["cik"],"payload":json.dumps(r),"n":now} for r in rows[start:start+500]])
+
+def persist_fundamentals(engine,record,now):
+    from sqlalchemy import text
+    if record.get("publication_allowed") is not False or record.get("security_level_verified") is not False:
+        raise ValueError("private company-level data only")
+    ref,knowledge=iso(record["reference_date"]),iso(record["as_of"])
+    if not ref<=knowledge<=now.date(): raise ValueError("invalid dates")
+    with engine.begin() as c:
+        c.execute(text("SELECT pg_advisory_xact_lock(731029458)"))
+        count=c.execute(text("""INSERT INTO scope3_market_internal.us_sec_fundamentals AS old
+            (cik,reference_date,knowledge_date,payload) VALUES(:cik,:ref,:knowledge,CAST(:payload AS jsonb))
+            ON CONFLICT(cik) DO UPDATE SET reference_date=EXCLUDED.reference_date,
+              knowledge_date=EXCLUDED.knowledge_date,payload=EXCLUDED.payload
+            WHERE EXCLUDED.reference_date>=old.reference_date AND EXCLUDED.knowledge_date>=old.knowledge_date
+              AND (EXCLUDED.reference_date>old.reference_date OR EXCLUDED.knowledge_date>old.knowledge_date)
+            """),{"cik":cik(record["cik"]),"ref":ref,"knowledge":knowledge,"payload":json.dumps(record)}).rowcount
+        c.execute(text("""UPDATE scope3_market_internal.us_sec_identity SET last_success_at=:n
+             WHERE registry='COMPANY' AND cik=:cik"""),{"n":now,"cik":record["cik"]})
+    return count
+
+def refresh_if_due(db,enabled=False,contact=None,now=None):
+    """Bounded opt-in cycle under the existing distributed scheduler lock.
+    Weekly identity refresh; up to 3 issuer calls per eligible hourly cycle.
+    """
+    if not enabled: return "SKIPPED: SEC refresh disabled"
+    if db.engine.dialect.name!="postgresql": raise ValueError("PostgreSQL required")
+    from sqlalchemy import text
+    now=now or datetime.now(timezone.utc)
+    client=SecClient(contact)
+    key="sec_us_last_registry_success"
+    previous=db.get_setting(key)
+    if previous and datetime.fromisoformat(previous)>now: raise ValueError("future registry timestamp")
+    attempt="sec_us_last_cycle_attempt"
+    last=db.get_setting(attempt)
+    if last and now-datetime.fromisoformat(last)<timedelta(hours=1): return "SKIPPED: SEC cycle not due"
+    with db.engine.connect() as c:
+        c.execute(text("SELECT ticker FROM scope3_market_internal.us_sec_identity LIMIT 0"))
+    db.set_setting(attempt,now.isoformat(),"SEC hourly reservation UTC")
+    if not previous or now-datetime.fromisoformat(previous)>=timedelta(days=7):
+        companies,funds=client.registries()
+        persist_registry(db.engine,companies,funds,now)
+        db.set_setting(key,now.isoformat(),"SEC registry success UTC")
+    with db.engine.begin() as c:
+        selected=c.execute(text("""SELECT cik FROM scope3_market_internal.us_sec_identity
+            WHERE registry='COMPANY' AND last_seen_at>=:fresh
+            AND (last_attempt_at IS NULL OR last_attempt_at<=:retry)
+            AND (last_success_at IS NULL OR last_success_at<=:due)
+            GROUP BY cik ORDER BY min(last_attempt_at) NULLS FIRST,cik LIMIT 3"""),
+            {"fresh":now-timedelta(days=8),"retry":now-timedelta(days=1),"due":now-timedelta(days=7)}).scalars().all()
+    saved=0
+    for identity in selected:
+        with db.engine.begin() as c:
+            c.execute(text("UPDATE scope3_market_internal.us_sec_identity SET last_attempt_at=:n WHERE registry='COMPANY' AND cik=:id"),{"n":now,"id":identity})
+        try:
+            result=client.company(identity,now.date())
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code==404: continue
+            raise
+        except ValueError:
+            continue
+        saved+=persist_fundamentals(db.engine,result,now)
+    return f"SUCCESS ({len(selected)} candidates; {saved} private writes)"
