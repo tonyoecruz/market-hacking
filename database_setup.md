@@ -41,7 +41,7 @@ database = "postgres"
 
 ```toml
 [connections.postgresql]
-url = "postgresql://postgres.xxxx:yyyy@host:5432/postgres"
+url = "postgresql://USER:YOUR_PASSWORD@HOST:5432/postgres"
 ```
 
 ### Localmente (Seu PC)
