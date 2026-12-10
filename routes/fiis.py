@@ -107,22 +107,10 @@ async def get_fiis_data_estrategia(
 # ══════════════════════════════════════════════════════════════════════════════
 # LEGACY API ENDPOINT (kept for backward compatibility)
 # ══════════════════════════════════════════════════════════════════════════════
-@router.post("/api/scan")
+@router.post("/api/scan", include_in_schema=False)
 async def scan_fiis(request: Request):
-    """Trigger FII data scan/update"""
-    try:
-        from scheduler.data_updater import update_fiis
-        result = update_fiis()
-        return JSONResponse({
-            'status': 'success',
-            'message': f'FIIs atualizados com sucesso!'
-        })
-    except Exception as e:
-        logger.error(f"Erro ao escanear FIIs: {e}", exc_info=True)
-        return JSONResponse({
-            'status': 'error',
-            'message': f'Erro ao escanear FIIs: {str(e)}'
-        }, status_code=500)
+    """Retired: market writes only through the controlled scheduler."""
+    raise HTTPException(status_code=410, detail="Atualização manual desabilitada")
 
 
 @router.get("/api/data")
