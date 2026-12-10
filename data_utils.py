@@ -666,16 +666,17 @@ def get_data_usa():
             price = s[1] if s[1] is not None else 0
             vol = s[2] if s[2] is not None else 0
             liq = vol * price
-            pl = s[4] if s[4] is not None else 0
-            pvp = s[5] if s[5] is not None else 0
-            ev_ebit = s[6] if s[6] is not None else 0
-            roic = s[7] if s[7] is not None else 0
-            dy = s[8] if s[8] is not None else 0
-            lpa = s[9] if s[9] is not None else 0
-            margin = s[10] if s[10] is not None else 0
+            pl = s[4]
+            pvp = s[5]
+            ev_ebitda = s[6]
+            ev_ebit = None  # EBITDA is not EBIT
+            roic = None  # source unit and ROIC basis not verified
+            dy = None  # recent yield is not verified TTM paid yield
+            lpa = s[9]
+            margin = None  # source unit not verified
             
-            vpa = 0
-            if pvp > 0 and price > 0:
+            vpa = None
+            if pvp is not None and pvp > 0 and price > 0:
                 vpa = price / pvp
             
             if (vol > 100000) or (liq > 500000):
@@ -686,12 +687,14 @@ def get_data_usa():
                         'pl': pl,
                         'pvp': pvp,
                         'ev_ebit': ev_ebit,
+                        'ev_ebitda': ev_ebitda,
                         'roic': roic,
-                        'liquidezmediadiaria': liq,
+                        'liquidezmediadiaria': None,
+                        'daily_turnover_proxy': liq,
                         'dy': dy,
                         'lpa': lpa,
                         'vpa': vpa,
-                        'Margem': margin / 100,
+                        'Margem': None,
                         'net_margin': margin,
                         'IsETF': False
                     })
@@ -742,9 +745,10 @@ def get_data_usa_etfs():
                 rows.append({
                     'ticker': ticker,
                     'price': price,
-                    'liquidezmediadiaria': liq,
-                    'pvp': 0,
-                    'dy': 0,
+                    'liquidezmediadiaria': None,
+                        'daily_turnover_proxy': liq,
+                    'pvp': None,
+                    'dy': None,
                     'Region': 'US'
                 })
         
@@ -788,17 +792,18 @@ def get_data_usa_reits():
             ticker = s[0]
             price = s[1] if s[1] is not None else 0
             vol = s[2] if s[2] is not None else 0
-            dy = s[3] if s[3] is not None else 0
-            pvp = s[4] if s[4] is not None else 0
+            dy = None
+            pvp = s[4]
             liq = vol * price
             
             if liq > 100000 and price > 0:
                 rows.append({
                     'ticker': ticker,
                     'price': price,
-                    'liquidezmediadiaria': liq,
+                    'liquidezmediadiaria': None,
+                        'daily_turnover_proxy': liq,
                     'pvp': pvp,
-                    'dy': dy / 100,
+                    'dy': dy,
                     'segmento': 'REIT (US)',
                     'Region': 'US'
                 })
