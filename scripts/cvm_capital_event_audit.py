@@ -3,7 +3,7 @@ from datetime import datetime,timezone
 import json
 from modules.cvm_extractor import SOURCES,open_archive,read_csv_rows
 from modules.cvm_fundamentals import normalize_cnpj,normalize_text,document_version,parse_reference_date,_select_file
-from modules.cvm_corporate_actions import quantities,reconcile_scale,class_reconciliation
+from modules.cvm_corporate_actions import quantities,reconcile_scale,class_reconciliation,parse_fre_reference
 
 year=datetime.now(timezone.utc).year
 today=datetime.now(timezone.utc).date()
@@ -19,14 +19,14 @@ for kind,y in (("dfp",year-2),("dfp",year-1),("itr",year-1),("itr",year)):
             raw[key].add(a)
             prev=latest.get((c,dt,kind))
             if prev is None or v>prev:latest[(c,dt,kind)]=v
-fre=defaultdict(set); types=Counter(); classes=defaultdict(list); latest_fre={}; fre_dates=Counter(); fre_reject=Counter(); all_fre_issuers=set()
+fre=defaultdict(set); types=Counter(); classes=defaultdict(list); latest_fre={}; fre_dates=Counter(); fre_reject=Counter(); all_fre_issuers=set(); unparsed=Counter()
 with open_archive("fre",year) as z:
     for r in read_csv_rows(z,_select_file(z,"_capital_social_"+str(year))):
-        c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_reference_date(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
+        c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_fre_reference(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
         typ=normalize_text(r.get("Tipo_Capital"));types[typ]+=1
         if c:all_fre_issuers.add(c)
         if not c:fre_reject["INVALID_CNPJ"]+=1;continue
-        if dt is None:fre_reject["INVALID_REFERENCE_DATE"]+=1;continue
+        if dt is None:fre_reject["INVALID_REFERENCE_DATE"]+=1;unparsed[str(r.get("Data_Referencia"))[:30]]+=1;continue
         fre_dates[dt.isoformat()]+=1
         if dt>today:fre_reject["FUTURE_REFERENCE_DATE"]+=1;continue
         if v is None:fre_reject["INVALID_VERSION"]+=1;continue
@@ -34,7 +34,7 @@ with open_archive("fre",year) as z:
         fre[k].add((typ,quantities([r.get(x) for x in ("Quantidade_Acoes_Ordinarias","Quantidade_Acoes_Preferenciais","Quantidade_Total_Acoes")])))
         latest_fre[(c,dt)]=max(v,latest_fre.get((c,dt),0))
     for r in read_csv_rows(z,_select_file(z,"_capital_social_classe_acao_")):
-        c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_reference_date(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
+        c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_fre_reference(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
         k=(c,dt,v,str(r.get("ID_Documento")),str(r.get("ID_Capital_Social")))
         classes[k].append((normalize_text(r.get("Tipo_Classe_Acao_Preferencial")),r.get("Quantidade_Acoes")))
 # Reject unknown capital types; approval date is not automatically an accounting reference date.
@@ -59,6 +59,7 @@ print("FRE_CAPITAL_TYPES",json.dumps(types,sort_keys=True))
 print("FRE_DATE_REJECTIONS",json.dumps(fre_reject,sort_keys=True))
 print("FRE_REFERENCE_DATES",json.dumps(dict(fre_dates.most_common(8)),sort_keys=True))
 print("FRE_ALL_ISSUERS",len(all_fre_issuers))
+print("FRE_UNPARSED_REFERENCE_SAMPLES",json.dumps(dict(unparsed.most_common(8))))
 print("CAPITAL_MATCH",json.dumps(stats,sort_keys=True))
 print("CAPITAL_COMPANIES",json.dumps({k:len(v) for k,v in company.items()},sort_keys=True))
 print("CLASS_MATCH",json.dumps(class_stats,sort_keys=True))
