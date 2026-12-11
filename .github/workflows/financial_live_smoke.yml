@@ -1,0 +1,38 @@
+name: SCOPE3 Financial Live Smoke
+on:
+  push:
+    branches: ["ops/financial-live-smoke"]
+permissions: {}
+jobs:
+  live-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read-only live checks
+        run: |
+          python - <<'PY'
+          import urllib.request, urllib.error, json, math
+          base="https://scope3-app.onrender.com"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw):return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def fetch(path):
+              try:
+                  with opener.open(urllib.request.Request(base+path,headers={"User-Agent":"SCOPE3-live-check/1","Cache-Control":"no-cache"}),timeout=25) as r:
+                      return r.status,r.read(12000000)
+              except urllib.error.HTTPError as e:return e.code,b""
+          for path,want in [("/health",200),("/ready",200),("/",200),("/auth/login",200),("/admin/login",503),("/admin/data-health",401),("/acoes/",200),("/fiis/",200),("/etfs/",200)]:
+              status,body=fetch(path)
+              assert status==want,(path,status)
+              print("PASS HTTP",path,status)
+          def reject_constant(x):raise ValueError("nonfinite JSON number")
+          for path in ["/acoes/api/data?market=BR&strategy=magic","/acoes/api/data-teorico?market=BR&strategy=graham","/fiis/api/data-estrategia?strategy=renda_constante","/etfs/api/data-estrategia"]:
+              status,body=fetch(path)
+              assert status==200,(path,status)
+              data=json.loads(body,parse_constant=reject_constant)
+              assert data.get("status")=="success",path
+              rows=data.get("ranking")
+              assert isinstance(rows,list),path
+              print("PASS FINANCIAL API",path,"rows",len(rows),"total",data.get("total_count"))
+          print("PASS live HTTP; no data contents or credentials logged")
+          PY
