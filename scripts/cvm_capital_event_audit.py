@@ -19,12 +19,17 @@ for kind,y in (("dfp",year-2),("dfp",year-1),("itr",year-1),("itr",year)):
             raw[key].add(a)
             prev=latest.get((c,dt,kind))
             if prev is None or v>prev:latest[(c,dt,kind)]=v
-fre=defaultdict(set); types=Counter(); classes=defaultdict(list); latest_fre={}
+fre=defaultdict(set); types=Counter(); classes=defaultdict(list); latest_fre={}; fre_dates=Counter(); fre_reject=Counter(); all_fre_issuers=set()
 with open_archive("fre",year) as z:
     for r in read_csv_rows(z,_select_file(z,"_capital_social_"+str(year))):
         c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_reference_date(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
         typ=normalize_text(r.get("Tipo_Capital"));types[typ]+=1
-        if not c or dt is None or dt>today or v is None:continue
+        if c:all_fre_issuers.add(c)
+        if not c:fre_reject["INVALID_CNPJ"]+=1;continue
+        if dt is None:fre_reject["INVALID_REFERENCE_DATE"]+=1;continue
+        fre_dates[dt.isoformat()]+=1
+        if dt>today:fre_reject["FUTURE_REFERENCE_DATE"]+=1;continue
+        if v is None:fre_reject["INVALID_VERSION"]+=1;continue
         k=(c,dt,v,str(r.get("ID_Documento")),str(r.get("ID_Capital_Social")))
         fre[k].add((typ,quantities([r.get(x) for x in ("Quantidade_Acoes_Ordinarias","Quantidade_Acoes_Preferenciais","Quantidade_Total_Acoes")])))
         latest_fre[(c,dt)]=max(v,latest_fre.get((c,dt),0))
@@ -51,18 +56,22 @@ for (c,dt,kind),v in latest.items():
     if b[1]>0:
         class_stats["RECONCILED" if class_reconciliation(b[1],classes[k]) else "REVIEW"]+=1
 print("FRE_CAPITAL_TYPES",json.dumps(types,sort_keys=True))
+print("FRE_DATE_REJECTIONS",json.dumps(fre_reject,sort_keys=True))
+print("FRE_REFERENCE_DATES",json.dumps(dict(fre_dates.most_common(8)),sort_keys=True))
+print("FRE_ALL_ISSUERS",len(all_fre_issuers))
 print("CAPITAL_MATCH",json.dumps(stats,sort_keys=True))
 print("CAPITAL_COMPANIES",json.dumps({k:len(v) for k,v in company.items()},sort_keys=True))
 print("CLASS_MATCH",json.dumps(class_stats,sort_keys=True))
 print("CAPITAL_SCOPE",len(latest),"FRE_KEYS",len(fre))
 # IPE metadata identifies documents to review, not verified corporate actions.
 tokens=("DESDOBRAMENTO","GRUPAMENTO","BONIFICAC","RECOMPRA","AUMENTO DE CAPITAL","REDUCAO DE CAPITAL")
-matches=Counter(); issuers=defaultdict(set); docs=0
+matches=Counter(); issuers=defaultdict(set); docs=0; ipe_fields=set()
 for y in (year-1,year):
     with open_archive("ipe",y) as z:
         member=_select_file(z,"ipe_cia_aberta_"+str(y))
         for r in read_csv_rows(z,member):
             docs+=1
+            ipe_fields.update(r)
             c=normalize_cnpj(r.get("CNPJ_Companhia") or r.get("CNPJ_CIA"))
             subject=normalize_text(" ".join(str(r.get(k) or "") for k in ("Assunto","Categoria","Tipo","Especie")))
             for token in tokens:
@@ -70,6 +79,7 @@ for y in (year-1,year):
                     matches[token]+=1
                     if c:issuers[token].add(c)
 print("IPE_DOCUMENTS",docs)
+print("IPE_FIELDS",json.dumps(sorted(ipe_fields)))
 print("IPE_TOPIC_MATCH",json.dumps(matches,sort_keys=True))
 print("IPE_ISSUERS",json.dumps({k:len(v) for k,v in issuers.items()},sort_keys=True))
 assert docs>0 and len(fre)>0 and len(raw)>0
