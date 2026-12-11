@@ -49,6 +49,7 @@ def shadow_ttm(record, periods):
     parts=[];trace=[]; recovered=0
     for (key,original,candidate),exp in zip(periods,expected):
         if key[0]!=cnpj or (key[1],key[3],key[4],key[5])!=exp or not isinstance(key[2],int) or key[2]<1:return None
+        if key[1]==ref and key[2]!=record.get("document_version"):return None
         if f._income_status(original)=="VALID":
             selected=original
             trace.append({"key":[str(v) for v in key],"method":"ORIGINAL_DRE","values_brl":{k:str(original[k]) for k in f.INCOME_PARTS}})
@@ -57,6 +58,7 @@ def shadow_ttm(record, periods):
             base={k:v for k,v in ev.items() if k!="evidence_sha256"}
             if ev["key"]!=[str(v) for v in key] or ev["evidence_sha256"]!=sha256(json.dumps(base,sort_keys=True,separators=(",",":")).encode()).hexdigest():return None
             if [str(candidate[k]) for k in ("parent_net_income","noncontrolling_net_income","consolidated_net_income")]!=ev["dmpl_values_brl"]:return None
+            if ev["dre_original_brl"]!={k:str(original[k]) if original.get(k) is not None else None for k in f.INCOME_PARTS}:return None
             if candidate["consolidated_net_income"]!=original.get("consolidated_net_income"):return None
             selected=candidate;trace.append(ev);recovered+=1
         else:return None
@@ -65,6 +67,7 @@ def shadow_ttm(record, periods):
     if not recovered:return None
     values={k+"_ttm":sum((sign*p[k] for sign,p in zip(signs,parts)),Decimal(0)) for k in f.INCOME_PARTS}
     if f._income_status(values,"_ttm")!="VALID" or values["consolidated_net_income_ttm"]!=record.get("consolidated_net_income_ttm"):return None
+    if values["parent_net_income_ttm"]+values["noncontrolling_net_income_ttm"]!=values["consolidated_net_income_ttm"]:return None
     from .cvm_indicators import calculate_company_indicators
     preview=dict(record,**values);preview["net_income_status"]="VALID"
     indicators=calculate_company_indicators(preview)
