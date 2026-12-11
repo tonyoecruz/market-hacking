@@ -25,7 +25,15 @@ def create_cvm_engine(access="writer", environ=None):
             raise ValueError("Unsupported database")
         if url.drivername=="postgresql":
             url=url.set(drivername="postgresql+psycopg2")
-        engine=create_engine(url,poolclass=NullPool,echo=False,hide_parameters=True)
+        if url.drivername!="postgresql+psycopg2" or not url.host or not url.username:
+            raise ValueError("Explicit PostgreSQL host and login required")
+        if set(url.query)!={"sslmode","sslrootcert"} or url.query.get("sslmode")!="verify-full":
+            raise ValueError("Strict TLS parameters required")
+        ca=url.query.get("sslrootcert")
+        if not isinstance(ca,str) or not os.path.isabs(ca) or not os.path.isfile(ca):
+            raise ValueError("Trusted CA file required")
+        engine=create_engine(url,poolclass=NullPool,echo=False,hide_parameters=True,
+                             connect_args={"gssencmode":"disable","connect_timeout":10})
         with engine.connect() as conn:
             row=conn.execute(text("""
                 SELECT current_user AS role, session_user AS login_role,
