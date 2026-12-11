@@ -27,10 +27,14 @@ jobs:
           year=datetime.now(timezone.utc).year
           categories={"capital":"fre_cia_capital_social","class":"fre_cia_capital_social_classe_acao","split":"fre_cia_capital_social_desdobramento","split_class":"fre_cia_capital_social_desdobramento_classe_acao","increase":"fre_cia_capital_social_aumento","reduction":"fre_cia_capital_social_reducao","buyback":"fre_cia_plano_recompra","treasury":"fre_cia_valor_mobiliario_tesouraria_movimentacao"}
           with open_archive("fre",year) as z:
+              names=[n for n in z.namelist() if any(k in n.lower() for k in ("capital","recompra","tesouraria","desdobramento","grupamento","bonifica"))]
+              print("FRE_MEMBER_INVENTORY",json.dumps(names,ensure_ascii=True))
+              matched=0
               for tag,prefix in categories.items():
                   member=[n for n in z.namelist() if n.rsplit("/",1)[-1].lower()==f"{prefix}_{year}.csv"]
                   if len(member)!=1:
                       print("FRE_UNAVAILABLE",tag);continue
+                  matched+=1
                   count=0;ids=set();columns=[]
                   for row in read_csv_rows(z,member[0]):
                       if not columns:columns=list(row)
@@ -38,5 +42,6 @@ jobs:
                       for k in ("CNPJ_Companhia","CNPJ_CIA","CNPJ_Companhia_Aberta"):
                           if row.get(k):ids.add(row[k]);break
                   print("FRE_EVIDENCE",json.dumps({"category":tag,"rows":count,"companies":len(ids),"fields":columns},ensure_ascii=True))
-          print("PASS source inventory only; no event factor or absence inferred")
+              print("FRE_MATCHED_CATEGORIES",matched)
+          print("PASS archive inventory only; no event factor or absence inferred")
           PY
