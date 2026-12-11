@@ -232,9 +232,12 @@ def _brapi_pilot():
 
 
 def _cvm_fii_internal_refresh():
+    from modules.cvm_checkpoints import run_isolated
+    return run_isolated(flag("CVM_FII_INTERNAL_ENABLED"), _cvm_fii_with_private_db)
+
+
+def _cvm_fii_with_private_db(db):
     """Opt-in daily private refresh; legacy public jobs are unchanged."""
-    if os.getenv("CVM_FII_INTERNAL_ENABLED", "false").strip().lower() != "true":
-        return "SKIPPED: CVM FII internal refresh disabled"
     if db.engine.dialect.name != "postgresql":
         raise DataUpdateError("CVM internal refresh requires PostgreSQL")
     from modules.cvm_fii_refresh import collect, persist_snapshots
@@ -301,8 +304,8 @@ def _update_all_data_locked():
         results['cvm_fii_internal'] = "ERROR: internal refresh failed"
     try:
         from modules.cvm_stock_refresh import refresh_if_due
-        results['cvm_stock_internal'] = refresh_if_due(
-            db, enabled=os.getenv("CVM_STOCK_INTERNAL_ENABLED","false").strip().lower()=="true")
+        from modules.cvm_checkpoints import run_isolated
+        results['cvm_stock_internal'] = run_isolated(flag("CVM_STOCK_INTERNAL_ENABLED"), lambda private_db: refresh_if_due(private_db, enabled=True))
     except Exception as exc:
         logger.error("[CVM STOCK INTERNAL] failed: %s", type(exc).__name__)
         results['cvm_stock_internal'] = "ERROR: internal refresh failed"
@@ -324,8 +327,8 @@ def _update_all_data_locked():
         results['dividend_internal'] = "ERROR: authorized dividend intake failed"
     try:
         from modules.cvm_fii_yield_history import refresh_if_due
-        results['cvm_fii_yield_history'] = refresh_if_due(
-            db, enabled=os.getenv("CVM_FII_YIELD_HISTORY_ENABLED","false").strip().lower()=="true")
+        from modules.cvm_checkpoints import run_isolated
+        results['cvm_fii_yield_history'] = run_isolated(flag("CVM_FII_YIELD_HISTORY_ENABLED"), lambda private_db: refresh_if_due(private_db, enabled=True))
     except Exception as exc:
         logger.error("[CVM FII YIELD HISTORY] failed: %s",type(exc).__name__)
         results['cvm_fii_yield_history'] = "ERROR: monthly yield history failed"
