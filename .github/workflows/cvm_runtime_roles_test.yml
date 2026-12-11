@@ -76,5 +76,16 @@ jobs:
               deny(role,"SELECT * FROM scope3_market_internal.admin_auth_state")
               deny(role,"SELECT * FROM scope3_market_internal.data_health_cycles")
               deny(role,"SELECT * FROM scope3_market_internal.dividend_history_snapshots")
+          history="scope3_market_internal.cvm_fii_monthly_yield_history"
+          q.execute("CREATE ROLE scope3_ci_writer LOGIN PASSWORD 'ci-only-writer-test' IN ROLE scope3_cvm_writer; CREATE ROLE scope3_ci_reader LOGIN PASSWORD 'ci-only-reader-test' IN ROLE scope3_cvm_reader")
+          for username,password in (("scope3_ci_writer","ci-only-writer-test"),("scope3_ci_reader","ci-only-reader-test")):
+              with psycopg2.connect(host="localhost",dbname="scope3_test",user=username,password=password) as login:
+                  with login.cursor() as cur:
+                      cur.execute("SELECT current_user,count(*) FROM "+t+" GROUP BY current_user")
+                      assert cur.fetchone()==(username,1)
+                      cur.execute("SELECT has_table_privilege(current_user,%s,'UPDATE,DELETE')",(history,))
+                      assert cur.fetchone()==(False,)
+          deny(writer,"UPDATE "+history+" SET publication_allowed=false")
+          print("PASS independent CI login principals and append-only history")
           print("PASS exact CVM group roles, idempotent policies, writer read/insert/update and row locks, reader read only, no publication/DDL/delete/admin access")
           PY
