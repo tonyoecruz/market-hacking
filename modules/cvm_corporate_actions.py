@@ -1,9 +1,22 @@
 """Internal evidence only. Never infer an event from a share-count change."""
 from decimal import Decimal, InvalidOperation
-from datetime import date
+from datetime import date, datetime
+import re
 from fractions import Fraction
 from hashlib import sha256
 import json
+
+def parse_fre_reference(value):
+    """Accept full unambiguous ISO or Brazilian day/month/year dates.
+    Never turn a year-only reference into an invented accounting date.
+    """
+    value=str(value or "").strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}",value):return date.fromisoformat(value)
+        if re.fullmatch(r"\d{2}/\d{2}/\d{4}",value):return datetime.strptime(value,"%d/%m/%Y").date()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?",value):return datetime.fromisoformat(value).date()
+    except ValueError:pass
+    return None
 
 def quantities(values):
     try:
