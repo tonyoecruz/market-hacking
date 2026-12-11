@@ -25,7 +25,7 @@ jobs:
           import json
           SOURCES["fre"]=("CIA_ABERTA/DOC/FRE/DADOS","fre_cia_aberta")
           year=datetime.now(timezone.utc).year
-          categories={"capital":"fre_cia_capital_social","class":"fre_cia_capital_social_classe_acao","split":"fre_cia_capital_social_desdobramento","split_class":"fre_cia_capital_social_desdobramento_classe_acao","increase":"fre_cia_capital_social_aumento","reduction":"fre_cia_capital_social_reducao","buyback":"fre_cia_plano_recompra","treasury":"fre_cia_valor_mobiliario_tesouraria_movimentacao"}
+          categories={"capital":"fre_cia_aberta_capital_social","class":"fre_cia_aberta_capital_social_classe_acao","split":"fre_cia_capital_social_desdobramento","split_class":"fre_cia_capital_social_desdobramento_classe_acao","increase":"fre_cia_capital_social_aumento","reduction":"fre_cia_capital_social_reducao","buyback":"fre_cia_plano_recompra","treasury":"fre_cia_valor_mobiliario_tesouraria_movimentacao"}
           with open_archive("fre",year) as z:
               names=[n for n in z.namelist() if any(k in n.lower() for k in ("capital","recompra","tesouraria","desdobramento","grupamento","bonifica"))]
               print("FRE_MEMBER_INVENTORY",json.dumps(names,ensure_ascii=True))
@@ -43,5 +43,6 @@ jobs:
                           if row.get(k):ids.add(row[k]);break
                   print("FRE_EVIDENCE",json.dumps({"category":tag,"rows":count,"companies":len(ids),"fields":columns},ensure_ascii=True))
               print("FRE_MATCHED_CATEGORIES",matched)
+              assert matched>=2,"Expected capital sources not confirmed"
           print("PASS archive inventory only; no event factor or absence inferred")
           PY
