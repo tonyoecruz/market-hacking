@@ -1,0 +1,41 @@
+name: SCOPE3 Encrypted Recovery Rehearsal
+on:
+  push:
+    branches: ["ops/financial-reconciliation-v2"]
+    paths: [".github/workflows/encrypted_recovery_rehearsal.yml"]
+permissions: {}
+jobs:
+  encrypted-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-test-password
+          POSTGRES_DB: scope3_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - name: Synthetic backup, encrypt, integrity verify and restore
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "CREATE SCHEMA scope3_market_internal; CREATE TABLE scope3_market_internal.recovery_fixture(id int primary key, payload jsonb not null); INSERT INTO scope3_market_internal.recovery_fixture SELECT i,jsonb_build_object('synthetic',i) FROM generate_series(1,100) i;"
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -d scope3_test -Fc --schema=scope3_market_internal > "$tmp/app.dump"
+          openssl rand -hex 32 > "$tmp/pass"
+          gpg --batch --pinentry-mode loopback --passphrase-file "$tmp/pass" --symmetric --cipher-algo AES256 --output "$tmp/app.dump.gpg" "$tmp/app.dump"
+          gpg --batch --pinentry-mode loopback --passphrase-file "$tmp/pass" --output "$tmp/recovered.dump" --decrypt "$tmp/app.dump.gpg"
+          cmp "$tmp/app.dump" "$tmp/recovered.dump"
+          docker exec "$PG_CONTAINER" createdb -U postgres scope3_restore
+          docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d scope3_restore < "$tmp/recovered.dump"
+          query="SELECT count(*),md5(string_agg(payload::text,',' ORDER BY id)) FROM scope3_market_internal.recovery_fixture"
+          a=$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -At -c "$query")
+          b=$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_restore -At -c "$query")
+          test "$a" = "$b"
+          echo "PASS encrypted backup round trip; 100 synthetic rows and matching content digest; no artifacts uploaded"
