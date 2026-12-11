@@ -20,23 +20,24 @@ for kind,y in (("dfp",year-2),("dfp",year-1),("itr",year-1),("itr",year)):
             prev=latest.get((c,dt,kind))
             if prev is None or v>prev:latest[(c,dt,kind)]=v
 fre=defaultdict(set); types=Counter(); classes=defaultdict(list); latest_fre={}; fre_dates=Counter(); fre_reject=Counter(); all_fre_issuers=set(); unparsed=Counter()
-with open_archive("fre",year) as z:
-    for r in read_csv_rows(z,_select_file(z,"_capital_social_"+str(year))):
-        c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_fre_reference(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
-        typ=normalize_text(r.get("Tipo_Capital"));types[typ]+=1
-        if c:all_fre_issuers.add(c)
-        if not c:fre_reject["INVALID_CNPJ"]+=1;continue
-        if dt is None:fre_reject["INVALID_REFERENCE_DATE"]+=1;unparsed[str(r.get("Data_Referencia"))[:30]]+=1;continue
-        fre_dates[dt.isoformat()]+=1
-        if dt>today:fre_reject["FUTURE_REFERENCE_DATE"]+=1;continue
-        if v is None:fre_reject["INVALID_VERSION"]+=1;continue
-        k=(c,dt,v,str(r.get("ID_Documento")),str(r.get("ID_Capital_Social")))
-        fre[k].add((typ,quantities([r.get(x) for x in ("Quantidade_Acoes_Ordinarias","Quantidade_Acoes_Preferenciais","Quantidade_Total_Acoes")])))
-        latest_fre[(c,dt)]=max(v,latest_fre.get((c,dt),0))
-    for r in read_csv_rows(z,_select_file(z,"_capital_social_classe_acao_")):
-        c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_fre_reference(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
-        k=(c,dt,v,str(r.get("ID_Documento")),str(r.get("ID_Capital_Social")))
-        classes[k].append((normalize_text(r.get("Tipo_Classe_Acao_Preferencial")),r.get("Quantidade_Acoes")))
+for fre_year in (year-1,year):
+    with open_archive("fre",fre_year) as z:
+        for r in read_csv_rows(z,_select_file(z,"_capital_social_"+str(fre_year))):
+            c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_fre_reference(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
+            typ=normalize_text(r.get("Tipo_Capital"));types[typ]+=1
+            if c:all_fre_issuers.add(c)
+            if not c:fre_reject["INVALID_CNPJ"]+=1;continue
+            if dt is None:fre_reject["INVALID_REFERENCE_DATE"]+=1;unparsed[str(r.get("Data_Referencia"))[:30]]+=1;continue
+            fre_dates[dt.isoformat()]+=1
+            if dt>today:fre_reject["FUTURE_REFERENCE_DATE"]+=1;continue
+            if v is None:fre_reject["INVALID_VERSION"]+=1;continue
+            k=(c,dt,v,str(r.get("ID_Documento")),str(r.get("ID_Capital_Social")))
+            fre[k].add((typ,quantities([r.get(x) for x in ("Quantidade_Acoes_Ordinarias","Quantidade_Acoes_Preferenciais","Quantidade_Total_Acoes")])))
+            latest_fre[(c,dt)]=max(v,latest_fre.get((c,dt),0))
+        for r in read_csv_rows(z,_select_file(z,"_capital_social_classe_acao_")):
+            c=normalize_cnpj(r.get("CNPJ_Companhia"));dt=parse_fre_reference(r.get("Data_Referencia"));v=document_version(r.get("Versao"))
+            k=(c,dt,v,str(r.get("ID_Documento")),str(r.get("ID_Capital_Social")))
+            classes[k].append((normalize_text(r.get("Tipo_Classe_Acao_Preferencial")),r.get("Quantidade_Acoes")))
 # Reject unknown capital types; approval date is not automatically an accounting reference date.
 paid={"INTEGRALIZADO","CAPITAL INTEGRALIZADO","CAPITAL SOCIAL INTEGRALIZADO"}
 by_date=defaultdict(list)
