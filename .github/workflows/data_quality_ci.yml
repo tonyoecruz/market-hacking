@@ -276,6 +276,8 @@ jobs:
           test -n "$archive"
           test "$(find "$tmp/destination" -type f | wc -l)" = 2
           docker exec "$PG_CONTAINER" createdb -U postgres scope3_restore
+          # Remove only the empty default schema in the disposable restoration database.
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_restore -v ON_ERROR_STOP=1 -c "DROP SCHEMA public"
           "$tmp/bin/gpg" --decrypt "$archive" | docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d scope3_restore
           test "$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_restore -At -c 'SELECT count(*) FROM public.backup_fixture')" = 100
           echo "PASS exact backup helper: encrypted stream, digest, isolated restore; no production data"
