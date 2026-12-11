@@ -1,0 +1,92 @@
+name: SCOPE3 CVM DMPL Recovery Audit
+on:
+  push:
+    branches: ["ops/financial-reconciliation-v2"]
+    paths: [".github/workflows/cvm_dmpl_recovery_audit.yml"]
+permissions:
+  contents: read
+jobs:
+  recovery-candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.34.2
+      - name: Cross-check original DMPL and DRE without changing financial output
+        run: |
+          python - <<'PY'
+          from collections import Counter,defaultdict
+          from datetime import date,datetime,timezone
+          import json
+          from modules import cvm_fundamentals as f
+          from modules.cvm_stock_refresh import merge_documents
+          year=datetime.now(timezone.utc).year
+          sources=[("dfp",year-2),("dfp",year-1),("itr",year-1),("itr",year)]
+          annual,quarterly={},{}
+          for kind,y in sources:
+              merge_documents(annual if kind=="dfp" else quarterly,f.load_financial_statements(kind,y))
+          docs=dict(quarterly);docs.update(annual)
+          records=f.build_company_fundamentals_from_documents(annual,quarterly)
+          target=defaultdict(dict); expected=Counter(); unavailable=Counter()
+          for cnpj,rec in records.items():
+              if rec["net_income_status"]=="VALID":continue
+              ref=date.fromisoformat(rec["fundamentals_as_of"]);d=docs[(cnpj,ref)]
+              if d["source"]=="itr" and (ref.month,ref.day) in ((3,31),(6,30),(9,30)):
+                  ar=date(ref.year-1,12,31)
+                  periods=[(annual.get((cnpj,ar)),ar,date(ref.year-1,1,1),ar,"ULTIMO"),(d,ref,date(ref.year,1,1),ref,"ULTIMO"),(d,ref,date(ref.year-1,1,1),ref.replace(year=ref.year-1),"PENULTIMO")]
+              elif d["source"]=="dfp" and (ref.month,ref.day)==(12,31):
+                  periods=[(d,ref,date(ref.year,1,1),ref,"ULTIMO")]
+              else: periods=[];unavailable[cnpj]+=1
+              for doc,dr,a,b,o in periods:
+                  p=f._income(doc,a,b,o)
+                  if f._income_status(p)=="VALID":continue
+                  expected[cnpj]+=1
+                  if doc is None:unavailable[cnpj]+=1;continue
+                  target[(doc["source"],dr.year)][(cnpj,dr,doc["version"],a,b,o)]=p
+          counts=Counter(); found=Counter(); column_names=Counter()
+          for kind,y in sources:
+              wanted=target.get((kind,y),{})
+              if not wanted:continue
+              raw=defaultdict(lambda:defaultdict(set))
+              dra=defaultdict(set)
+              with f.open_archive(kind,y) as z:
+                  for row in f.read_csv_rows(z,f._select_file(z,"_dmpl_con_")):
+                      k=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")),f.parse_reference_date(row.get("DT_INI_EXERC")),f.parse_reference_date(row.get("DT_FIM_EXERC")),f.normalize_text(row.get("ORDEM_EXERC")))
+                      if k not in wanted:continue
+                      lab=f.normalize_text(row.get("DS_CONTA"))
+                      if lab not in {"LUCRO LIQUIDO DO PERIODO","LUCRO/PREJUIZO LIQUIDO DO PERIODO","LUCRO OU PREJUIZO LIQUIDO DO PERIODO","LUCRO OU PREJUIZO DO PERIODO","LUCRO/PREJUIZO DO PERIODO","LUCRO LIQUIDO DO EXERCICIO","LUCRO/PREJUIZO LIQUIDO DO EXERCICIO","LUCRO OU PREJUIZO LIQUIDO DO EXERCICIO"}:continue
+                      col=f.normalize_text(row.get("COLUNA_DF")); column_names[col]+=1
+                      # Only consolidated net-income movement; never use other comprehensive income.
+                      raw[k][(str(row.get("CD_CONTA","")).strip(),lab,col)].add(f.monetary_value(row))
+                  for row in f.read_csv_rows(z,f._select_file(z,"_dra_con_")):
+                      k=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")),f.parse_reference_date(row.get("DT_INI_EXERC")),f.parse_reference_date(row.get("DT_FIM_EXERC")),f.normalize_text(row.get("ORDEM_EXERC")))
+                      if k not in wanted:continue
+                      lab=f.normalize_text(row.get("DS_CONTA"))
+                      if str(row.get("CD_CONTA","")).strip()=="4.01" and ("LUCRO" in lab or "PREJUIZO" in lab) and "ABRANGENTE" not in lab:dra[k].add(f.monetary_value(row))
+              for k,p in wanted.items():
+                  byrow=defaultdict(dict)
+                  for (code,lab,col),values in raw[k].items():byrow[(code,lab)][col]=values
+                  candidates=set()
+                  for cols in byrow.values():
+                      # Equity before minority and consolidated equity are distinct columns.
+                      groups=[cols.get("PATRIMONIO LIQUIDO"),cols.get("PARTICIPACAO DOS NAO CONTROLADORES"),cols.get("PATRIMONIO LIQUIDO CONSOLIDADO")]
+                      if any(g is None or len(g)!=1 or None in g for g in groups):continue
+                      a,b,t=(next(iter(g)) for g in groups)
+                      if a+b==t:candidates.add((a,b,t))
+                  if len(candidates)!=1:counts["NO_UNAMBIGUOUS_DMPL_TRIPLE"]+=1;continue
+                  a,b,t=next(iter(candidates)); total=p["consolidated_net_income"]
+                  if total is None or t!=total or dra[k]!={t}:counts["TOTAL_NOT_TRIPLE_CORROBORATED"]+=1;continue
+                  if t!=0 and a==b==0:counts["ZERO_ATTRIBUTION"]+=1;continue
+                  counts["THREE_STATEMENT_CANDIDATE"]+=1;found[k[0]]+=1
+          fully=sum(1 for c,n in expected.items() if n>0 and found[c]==n and not unavailable[c])
+          print("DMPL_PERIOD_RESULTS",json.dumps(counts,sort_keys=True))
+          print("DMPL_COMPANIES_WITH_CANDIDATE",len(found))
+          print("DMPL_ALL_FAILED_PERIODS_CANDIDATE",fully)
+          print("DMPL_COLUMN_NAMES",json.dumps(column_names,sort_keys=True))
+          print("PASS research only; candidates not approved for publication; no writes")
+          PY
