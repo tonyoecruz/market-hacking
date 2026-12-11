@@ -119,16 +119,17 @@ print("PASS shadow TTM, original records unchanged, no publication or DB writes"
 
 # Review queue: official document index, never assume a newer version is equivalent.
 from urllib.parse import urlsplit
-filing_urls=defaultdict(set)
+filing_urls=defaultdict(set); index_diagnostics=Counter()
 for (kind,y),keys in sorted(priority_filings.items()):
     with f.open_archive(kind,y) as z:
         member=f._select_file(z,kind+"_cia_aberta_"+str(y))
         for row in f.read_csv_rows(z,member):
             key=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")))
             if key not in keys:continue
-            link=str(row.get("LINK_DOC") or "")
+            link=str(row.get("LINK_DOC") or "").strip()
             u=urlsplit(link)
-            if u.scheme=="https" and u.hostname in {"www.rad.cvm.gov.br","rad.cvm.gov.br","dados.cvm.gov.br","www.cvm.gov.br"} and not u.username and not u.password:
+            index_diagnostics[(u.scheme or "EMPTY")+"|"+(u.hostname or "EMPTY")]+=1
+            if u.scheme in ("https","http") and u.hostname in {"www.rad.cvm.gov.br","rad.cvm.gov.br","dados.cvm.gov.br","www.cvm.gov.br","www.cvm.gov.br","sistemas.cvm.gov.br"} and not u.username and not u.password:
                 filing_urls[(kind,*key)].add(link)
 summary=Counter(); issuer_status=defaultdict(list)
 for (kind,y),keys in sorted(priority_filings.items()):
@@ -137,6 +138,7 @@ for (kind,y),keys in sorted(priority_filings.items()):
         status="EXACT_DOCUMENT_LOCATED" if len(links)==1 else "MISSING_OR_AMBIGUOUS"
         summary[status]+=1;issuer_status[key[0]].append(status)
         print("PRIORITY_REVIEW",json.dumps({"cnpj":key[0],"reference":str(key[1]),"version":key[2],"source":kind,"url":next(iter(links)) if len(links)==1 else None,"status":status,"publication_allowed":False}))
+print("PRIORITY_LINK_SCHEMES",json.dumps(index_diagnostics,sort_keys=True))
 print("PRIORITY_FILING_INDEX",json.dumps(summary,sort_keys=True))
 print("PRIORITY_ISSUERS",len(issuer_status),"FULL_LINK_COVERAGE",sum(all(x=="EXACT_DOCUMENT_LOCATED" for x in s) for s in issuer_status.values()))
 print("PASS review queue only; notes and accounting approval still required")
