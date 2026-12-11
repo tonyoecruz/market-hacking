@@ -1,6 +1,6 @@
 import unittest
 from datetime import date
-from modules.cvm_corporate_actions import quantities,reconcile_scale,class_reconciliation,adjustment_candidate
+from modules.cvm_corporate_actions import quantities,reconcile_scale,class_reconciliation,adjustment_candidate,parse_fre_reference
 class CorporateActionTests(unittest.TestCase):
     def setUp(self):
         self.start=date(2025,1,1);self.end=date(2026,1,1)
@@ -31,3 +31,8 @@ class CorporateActionTests(unittest.TestCase):
     def test_unreviewed_or_duplicate(self):
         for events in ([dict(self.event,reviewed=False)],[self.event,self.event],[dict(self.event,kind="BUYBACK")]):
             self.assertIsNone(adjustment_candidate(events,self.start,self.end,"ISIN_TEST",coverage_verified=True))
+    def test_fre_dates(self):
+        for value in ("2026-09-30","30/09/2026","2026-09-30 00:00:00"):
+            self.assertEqual(parse_fre_reference(value),date(2026,9,30))
+        for value in ("2026","2026-02-30","09/2026",""):
+            self.assertIsNone(parse_fre_reference(value))
