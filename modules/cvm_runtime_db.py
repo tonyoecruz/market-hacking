@@ -1,4 +1,4 @@
-"""Dedicated CVM runtime engine. Candidate; not wired into production scheduler."""
+"""Dedicated CVM runtime engine for opt-in CVM scheduler jobs."""
 import os
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -46,6 +46,24 @@ def create_cvm_engine(access="writer", environ=None):
             bad=("rolsuper","rolbypassrls","rolcreaterole","rolcreatedb","rolreplication","other_role","elevated_membership","ddl","admin_access","history_mutation","owns_private")
             if row["role"]!=row["login_role"] or not row["expected_role"] or any(row[k] for k in bad):
                 raise ValueError("Role rejected")
+            forbidden=conn.execute(text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE c.relkind IN ('r','p','v','m','f')
+                      AND (n.nspname='public' OR (n.nspname='scope3_market_internal'
+                        AND c.relname NOT IN ('cvm_fii_latest','cvm_stock_latest','cvm_fii_monthly_yield_history','cvm_checkpoints')))
+                      AND has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+                ) OR has_schema_privilege(current_user,'public','CREATE')
+            """)).scalar_one()
+            if forbidden:
+                raise ValueError("Unexpected application-table or DDL privileges")
+            checkpoint=conn.execute(text("""
+                SELECT has_table_privilege(current_user,'scope3_market_internal.cvm_checkpoints','SELECT') AS read,
+                       has_table_privilege(current_user,'scope3_market_internal.cvm_checkpoints','INSERT') AS insert,
+                       has_table_privilege(current_user,'scope3_market_internal.cvm_checkpoints','UPDATE,DELETE,TRUNCATE') AS mutation
+            """)).mappings().one()
+            if checkpoint["mutation"] or checkpoint["read"]!=(access=="writer") or checkpoint["insert"]!=(access=="writer"):
+                raise ValueError("Checkpoint ACL rejected")
             for table in ("cvm_fii_latest","cvm_stock_latest","cvm_fii_monthly_yield_history"):
                 fq="scope3_market_internal."+table
                 acl=conn.execute(text("""
