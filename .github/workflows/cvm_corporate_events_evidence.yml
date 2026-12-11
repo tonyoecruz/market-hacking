@@ -1,0 +1,42 @@
+name: SCOPE3 CVM Corporate Events Evidence
+on:
+  push:
+    branches: ["ops/cvm-corporate-events-audit"]
+permissions:
+  contents: read
+jobs:
+  fre-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.34.2
+      - name: Inspect official reference form source coverage
+        run: |
+          python - <<'PY'
+          from modules.cvm_extractor import SOURCES,open_archive,read_csv_rows
+          from collections import Counter
+          from datetime import datetime,timezone
+          import json
+          SOURCES["fre"]=("CIA_ABERTA/DOC/FRE/DADOS","fre_cia_aberta")
+          year=datetime.now(timezone.utc).year
+          categories={"capital":"fre_cia_capital_social","class":"fre_cia_capital_social_classe_acao","split":"fre_cia_capital_social_desdobramento","split_class":"fre_cia_capital_social_desdobramento_classe_acao","increase":"fre_cia_capital_social_aumento","reduction":"fre_cia_capital_social_reducao","buyback":"fre_cia_plano_recompra","treasury":"fre_cia_valor_mobiliario_tesouraria_movimentacao"}
+          with open_archive("fre",year) as z:
+              for tag,prefix in categories.items():
+                  member=[n for n in z.namelist() if n.rsplit("/",1)[-1].lower()==f"{prefix}_{year}.csv"]
+                  if len(member)!=1:
+                      print("FRE_UNAVAILABLE",tag);continue
+                  count=0;ids=set();columns=[]
+                  for row in read_csv_rows(z,member[0]):
+                      if not columns:columns=list(row)
+                      count+=1
+                      for k in ("CNPJ_Companhia","CNPJ_CIA","CNPJ_Companhia_Aberta"):
+                          if row.get(k):ids.add(row[k]);break
+                  print("FRE_EVIDENCE",json.dumps({"category":tag,"rows":count,"companies":len(ids),"fields":columns},ensure_ascii=True))
+          print("PASS source inventory only; no event factor or absence inferred")
+          PY
