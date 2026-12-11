@@ -12,7 +12,7 @@ for kind,y in sources:
     merge_documents(annual if kind=="dfp" else quarterly,f.load_financial_statements(kind,y))
 docs=dict(quarterly);docs.update(annual)
 records=f.build_company_fundamentals_from_documents(annual,quarterly)
-target=defaultdict(dict); expected=Counter(); unavailable=Counter(); all_periods=defaultdict(list); recovered_periods={}
+target=defaultdict(dict); expected=Counter(); unavailable=Counter(); all_periods=defaultdict(list); recovered_periods={}; individual_income={}
 for cnpj,rec in records.items():
     if rec["net_income_status"]=="VALID":continue
     ref=date.fromisoformat(rec["fundamentals_as_of"]);d=docs[(cnpj,ref)]
@@ -35,7 +35,7 @@ for kind,y in sources:
     wanted=target.get((kind,y),{})
     if not wanted:continue
     raw=defaultdict(lambda:defaultdict(set))
-    dra=defaultdict(set)
+    dra=defaultdict(set); individual=defaultdict(set)
     with f.open_archive(kind,y) as z:
         for row in f.read_csv_rows(z,f._select_file(z,"_dmpl_con_")):
             k=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")),f.parse_reference_date(row.get("DT_INI_EXERC")),f.parse_reference_date(row.get("DT_FIM_EXERC")),f.normalize_text(row.get("ORDEM_EXERC")))
@@ -50,15 +50,22 @@ for kind,y in sources:
             if k not in wanted:continue
             lab=f.normalize_text(row.get("DS_CONTA"))
             if str(row.get("CD_CONTA","")).strip()=="4.01" and ("LUCRO" in lab or "PREJUIZO" in lab) and "ABRANGENTE" not in lab:dra[k].add(f.monetary_value(row))
+        for row in f.read_csv_rows(z,f._select_file(z,"_dre_ind_")):
+            k=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")),f.parse_reference_date(row.get("DT_INI_EXERC")),f.parse_reference_date(row.get("DT_FIM_EXERC")),f.normalize_text(row.get("ORDEM_EXERC")))
+            if k not in wanted:continue
+            lab=f.normalize_text(row.get("DS_CONTA"))
+            if str(row.get("CD_CONTA","")).strip()=="3.11" and ("LUCRO" in lab or "PREJUIZO" in lab) and "ABRANGENTE" not in lab:individual[k].add(f.monetary_value(row))
     for k,p in wanted.items():
         byrow=defaultdict(dict)
         for (code,lab,col),values in raw[k].items():byrow[(code,lab)][col]=values
         candidate=period_candidate(k,p,byrow,dra[k])
         if candidate:
             recovered_periods[k]=candidate
+            vals=individual[k]; parent=candidate["parent_net_income"]
+            individual_income[tuple(str(v) for v in k)]="CORROBORATES" if vals=={parent} else "MISSING_OR_AMBIGUOUS" if len(vals)!=1 or None in vals else "DIFFERENT_SCOPE_OR_VALUE"
             counts["CANDIDATE"]+=1;found[k[0]]+=1
         else:counts["REVIEW"]+=1
-complete=0; coverage=Counter(); original_valid=0; review_groups=Counter(); label_groups=Counter(); original_attribution=Counter(); complete_ids=set()
+complete=0; coverage=Counter(); original_valid=0; review_groups=Counter(); label_groups=Counter(); original_attribution=Counter(); complete_ids=set(); ind_periods=Counter(); ind_companies=Counter()
 for cnpj,record in records.items():
     if record["net_income_status"]=="VALID":
         original_valid+=1
@@ -72,10 +79,12 @@ for cnpj,record in records.items():
         assert result["values"]["parent_net_income_ttm"]+result["values"]["noncontrolling_net_income_ttm"]==result["values"]["consolidated_net_income_ttm"]
         complete+=1
         complete_ids.add(cnpj)
-        flags=set()
+        flags=set(); ind_flags=set()
         for ev in result["period_trace"]:
             if ev["method"]=="ORIGINAL_DRE":continue
             label_groups[ev["dmpl_label"]]+=1
+            tag_ind=individual_income.get(tuple(ev["key"]),"MISSING_OR_AMBIGUOUS")
+            ind_periods[tag_ind]+=1;ind_flags.add(tag_ind)
             from decimal import Decimal
             orig=ev["dre_original_brl"]; p,m,t=map(Decimal,ev["dmpl_values_brl"])
             a=Decimal(orig["parent_net_income"]) if orig["parent_net_income"] is not None else None
@@ -86,6 +95,7 @@ for cnpj,record in records.items():
             else:tag="OTHER_REVIEW"
             original_attribution[tag]+=1; flags.add(tag)
         review_groups["+".join(sorted(flags))]+=1
+        ind_companies["+".join(sorted(ind_flags))]+=1
         for k,v in result["candidate_indicators"].items():
             if k in ("roe_closing_equity_proxy","roa_closing_assets_proxy","margem_liquida") and v is not None:coverage[k]+=1
 print("RECOVERY_COUNTS",json.dumps({"universe":len(records),"original_valid":original_valid,"candidate_periods":len(recovered_periods),"companies_with_candidate":len(found),"complete_shadow_ttm":complete,"remaining_review":len(records)-original_valid-complete},sort_keys=True))
@@ -93,6 +103,9 @@ print("INDICATOR_PREVIEW",json.dumps(coverage,sort_keys=True))
 print("SEMANTIC_REVIEW_COMPANIES",json.dumps(review_groups,sort_keys=True))
 print("ORIGINAL_ATTRIBUTION_PERIODS",json.dumps(original_attribution,sort_keys=True))
 print("DMPL_RECOVERED_LABELS",json.dumps(label_groups,sort_keys=True))
+print("INDIVIDUAL_DRE_PERIOD_EVIDENCE",json.dumps(ind_periods,sort_keys=True))
+print("INDIVIDUAL_DRE_COMPANY_EVIDENCE",json.dumps(ind_companies,sort_keys=True))
 assert sum(review_groups.values())==complete
+assert sum(ind_companies.values())==complete
 assert complete>0
 print("PASS shadow TTM, original records unchanged, no publication or DB writes")
