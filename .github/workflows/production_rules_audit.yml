@@ -28,5 +28,9 @@ jobs:
           print("Strict policy:",checks.get("strict_required_status_checks_policy"))
           print("PR policy:",by_type["pull_request"].get("parameters",{}))
           assert "security-release-gate" in contexts,"Required security gate missing"
+          assert "financial-release-gate" in contexts,"Required financial gate missing"
+          assert by_type["pull_request"].get("parameters",{}).get("required_review_thread_resolution") is True,"Conversation resolution missing"
+          print("PASS both required gates and conversation resolution")
           assert checks.get("strict_required_status_checks_policy") is True,"Strict status checks missing"
+          print("PASS strict policy")
           PY
