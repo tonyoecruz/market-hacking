@@ -9,7 +9,7 @@ class RecoveryTests(unittest.TestCase):
         self.key=("12345678901234",date(2025,12,31),1,date(2025,1,1),date(2025,12,31),"ULTIMO")
         self.original=dict(consolidated_net_income=D(100000),parent_net_income=D(0),noncontrolling_net_income=D(0))
         self.rows={("5.01","LUCRO LIQUIDO DO PERIODO"):dict(zip(COLUMNS,({D(90000)},{D(10000)},{D(100000)})))}
-        self.record=dict(cnpj=self.key[0],fundamentals_as_of="2025-12-31",net_income_status="INCONSISTENT",consolidated_net_income_ttm=D(100000))
+        self.record=dict(cnpj=self.key[0],fundamentals_as_of="2025-12-31",document_version=1,net_income_status="INCONSISTENT",consolidated_net_income_ttm=D(100000))
     def candidate(self):
         return period_candidate(self.key,self.original,self.rows,{D(100000)})
     def test_shadow_annual(self):
@@ -35,7 +35,7 @@ class RecoveryTests(unittest.TestCase):
     def test_missing_period(self):
         self.assertIsNone(shadow_ttm(self.record,[]))
     def test_quarterly_ttm(self):
-        ref=date(2026,9,30); r=dict(self.record,fundamentals_as_of=ref.isoformat(),consolidated_net_income_ttm=D(130000))
+        ref=date(2026,9,30); r=dict(self.record,fundamentals_as_of=ref.isoformat(),document_version=2,consolidated_net_income_ttm=D(130000))
         p=lambda t,a,b:dict(zip(("consolidated_net_income","parent_net_income","noncontrolling_net_income"),map(D,(t,a,b))))
         k2=(self.key[0],ref,2,date(2026,1,1),ref,"ULTIMO")
         k3=(self.key[0],ref,2,date(2025,1,1),date(2025,9,30),"PENULTIMO")
