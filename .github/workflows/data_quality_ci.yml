@@ -1,7 +1,7 @@
 name: SCOPE3 Data Quality CI
 on:
   push:
-    branches: ["main", "scope3/data-quality-ci", "ops/financial-release-corporate-actions"]
+    branches: ["main", "scope3/data-quality-ci", "ops/financial-release-corporate-actions", "ops/financial-production-evidence"]
   pull_request:
     branches: ["main"]
 permissions:
@@ -238,3 +238,4 @@ jobs:
       - run: python -m unittest discover -s tests -p test_cvm_income_recovery.py
       - run: python -m scripts.cvm_income_recovery_audit
       - run: python -m unittest discover -s tests -p test_cvm_corporate_actions.py
+      - run: python -m unittest discover -s tests -p test_cvm_eps_evidence.py
