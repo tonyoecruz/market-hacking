@@ -72,7 +72,8 @@ jobs:
               assert client.get(path).status_code==404
           print("FULL APP SMOKE: public health/login and admin containment passed")
           PY
-
+      - name: Production readiness and collector gates
+        run: python -m unittest discover -s tests -p test_production_readiness.py
       - name: External monitor regression tests
         run: python -m unittest discover -s tests -p test_production_monitor.py
 

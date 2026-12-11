@@ -1,0 +1,96 @@
+name: SCOPE3 CVM Reconciliation V2
+on:
+  push:
+    branches: ["ops/financial-reconciliation-v2"]
+    paths: [".github/workflows/cvm_reconciliation_v2.yml"]
+permissions:
+  contents: read
+jobs:
+  source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.34.2
+      - name: Inspect independent statement evidence and capital composition
+        run: |
+          python - <<'PY'
+          from collections import Counter,defaultdict
+          from datetime import datetime,timezone,date
+          from decimal import Decimal
+          import json
+          from modules import cvm_fundamentals as f
+          from modules.cvm_stock_refresh import merge_documents
+          year=datetime.now(timezone.utc).year
+          sources=[("dfp",year-2),("dfp",year-1),("itr",year-1),("itr",year)]
+          annual,quarterly={},{}
+          for kind,y in sources:
+              merge_documents(annual if kind=="dfp" else quarterly,f.load_financial_statements(kind,y))
+          docs=dict(quarterly);docs.update(annual)
+          records=f.build_company_fundamentals_from_documents(annual,quarterly)
+          wanted=defaultdict(dict)
+          for cnpj,rec in records.items():
+              if rec["net_income_status"]=="VALID":continue
+              ref=date.fromisoformat(rec["fundamentals_as_of"])
+              doc=docs[(cnpj,ref)]
+              if doc["source"]=="itr" and (ref.month,ref.day) in ((3,31),(6,30),(9,30)):
+                  ar=date(ref.year-1,12,31)
+                  periods=[(annual.get((cnpj,ar)),ar,date(ref.year-1,1,1),ar,"ULTIMO"),(doc,ref,date(ref.year,1,1),ref,"ULTIMO"),(doc,ref,date(ref.year-1,1,1),ref.replace(year=ref.year-1),"PENULTIMO")]
+              elif doc["source"]=="dfp" and (ref.month,ref.day)==(12,31):
+                  periods=[(doc,ref,date(ref.year,1,1),ref,"ULTIMO")]
+              else: periods=[]
+              for d,dr,a,b,o in periods:
+                  if d is None:continue
+                  p=f._income(d,a,b,o)
+                  if f._income_status(p)=="VALID":continue
+                  wanted[(d["source"],dr.year)][(cnpj,dr,d["version"],a,b,o)]=p
+          cap={}; capital_conflicts=set(); dra=Counter(); companies=defaultdict(set)
+          fields=["QT_ACAO_ORDIN_CAP_INTEGR","QT_ACAO_PREF_CAP_INTEGR","QT_ACAO_TOTAL_CAP_INTEGR","QT_ACAO_ORDIN_TESOURO","QT_ACAO_PREF_TESOURO","QT_ACAO_TOTAL_TESOURO"]
+          for kind,y in sources:
+              with f.open_archive(kind,y) as z:
+                  target=wanted.get((kind,y),{})
+                  observed=defaultdict(set)
+                  for row in f.read_csv_rows(z,f._select_file(z,"_dra_con_")):
+                      k=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")),f.parse_reference_date(row.get("DT_INI_EXERC")),f.parse_reference_date(row.get("DT_FIM_EXERC")),f.normalize_text(row.get("ORDEM_EXERC")))
+                      if k not in target:continue
+                      # DRA 4.01 is net income, never use comprehensive income attribution as net income attribution.
+                      label=f.normalize_text(row.get("DS_CONTA"))
+                      if str(row.get("CD_CONTA","")).strip()=="4.01" and ("LUCRO" in label or "PREJUIZO" in label) and "ABRANGENTE" not in label:
+                          observed[k].add(f.monetary_value(row))
+                  for k,p in target.items():
+                      values=observed[k]; total=p["consolidated_net_income"]
+                      tag="DRA_MISSING_OR_AMBIGUOUS" if len(values)!=1 or None in values else "DRE_TOTAL_MISSING_DRA_CANDIDATE" if total is None else "TOTAL_CORROBORATED" if next(iter(values))==total else "TOTAL_MISMATCH"
+                      dra[tag]+=1;companies[tag].add(k[0])
+                  for row in f.read_csv_rows(z,f._select_file(z,"_composicao_capital_")):
+                      c=f.normalize_cnpj(row.get("CNPJ_CIA"));dt=f.parse_reference_date(row.get("DT_REFER"));v=f.document_version(row.get("VERSAO"))
+                      if not c or dt is None or v is None:continue
+                      try: vals=tuple(int(str(row[k]).strip()) for k in fields)
+                      except (KeyError,ValueError,TypeError): vals=None
+                      key=(c,dt,v,kind)
+                      if key in cap and cap[key]!=vals:capital_conflicts.add(key)
+                      else:cap[key]=vals
+          latest={}
+          for key in cap:
+              c,dt,v,kind=key
+              if dt>datetime.now(timezone.utc).date():continue
+              if c not in latest or (dt,v,kind=="dfp")>(latest[c][1],latest[c][2],latest[c][3]=="dfp"):latest[c]=key
+          quality=Counter()
+          for key in latest.values():
+              x=cap[key]
+              if key in capital_conflicts:tag="CONFLICTING_REVISION"
+              elif x is None:tag="MISSING_QUANTITY"
+              else:
+                  a,b,t,at,bt,tt=x
+                  tag="ARITHMETIC_VALID" if min(x)>=0 and a+b==t and at+bt==tt and a>=at and b>=bt and t>tt else "ARITHMETIC_REVIEW"
+              quality[tag]+=1
+          print("DRA_PERIOD_EVIDENCE",json.dumps(dra,sort_keys=True))
+          print("DRA_COMPANY_EVIDENCE",json.dumps({k:len(v) for k,v in companies.items()},sort_keys=True))
+          print("CAPITAL_LATEST",json.dumps(quality,sort_keys=True))
+          print("CAPITAL_SCOPE",len(latest),"RAW_REVISION_KEYS",len(cap),"CONFLICTING_KEYS",len(capital_conflicts))
+          print("PASS source comparison only; no inferred attribution, scale or corporate-action verification")
+          PY

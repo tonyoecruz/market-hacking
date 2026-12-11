@@ -1,0 +1,299 @@
+name: SCOPE3 Data Quality CI
+on:
+  push:
+    branches: ["main", "scope3/data-quality-ci", "ops/financial-release-corporate-actions", "ops/financial-production-evidence", "ops/controlled-financial-release"]
+  pull_request:
+    branches: ["main"]
+permissions:
+  contents: read
+jobs:
+  ranking-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pandas==2.2.3 numpy==1.26.4 requests==2.32.5
+      - run: python -m unittest discover -s tests -p test_spreadsheet_data_quality.py
+      - run: python -m unittest discover -s tests -p test_financial_data_quality.py
+      - run: python -m unittest discover -s tests -p test_cvm_fii_refresh.py
+      - name: Live CVM FII source integration (read only)
+        run: python -m modules.cvm_fii_refresh
+      - name: Read-only BRAPI dividend demo capability probe (no token)
+        run: python -m modules.brapi_dividend_probe
+      - name: Read-only BRAPI bulk list capability probe (no token)
+        run: python -m modules.brapi_market_data
+
+  fii-persistence-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-test-password
+          POSTGRES_DB: scope3_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SCOPE3_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:ci-only-test-password@localhost:5432/scope3_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install sqlalchemy==2.0.59 psycopg2-binary==2.9.13 requests==2.32.5
+      - run: python -m unittest discover -s tests -p test_cvm_fii_persistence.py
+      - run: python -m unittest discover -s tests -p test_cvm_stock_refresh.py
+      - run: python -m unittest discover -s tests -p test_cvm_stock_persistence.py
+
+      - run: python -m unittest discover -s tests -p test_b3_market_data.py
+
+      - run: python -m unittest discover -s tests -p test_dividend_yield_engine.py
+
+      - run: python -m unittest discover -s tests -p test_brapi_market_data.py
+
+      - run: python -m unittest discover -s tests -p test_us_market_data.py
+
+      - run: python -m pip install fastapi==0.135.1 starlette==0.52.1 jinja2==3.1.6 httpx==0.28.1
+      - run: python -m unittest discover -s tests -p test_data_health_center.py
+
+  financial-release-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: ${{ always() }}
+    needs: [ranking-tests, fii-persistence-tests, cvm-role-isolation, cvm-recovery-shadow]
+    steps:
+      - name: Require every dependency to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          results=json.loads(os.environ["RESULTS"])
+          if not results or any(job["result"]!="success" for job in results.values()):
+              raise SystemExit("RELEASE BLOCKED: required CI job failed, cancelled or skipped")
+          print("RELEASE CHECKS PASSED")
+          PY
+
+
+  cvm-role-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-test-password
+          POSTGRES_DB: scope3_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install psycopg2-binary==2.9.13 sqlalchemy==2.0.59
+      - name: Configure disposable PostgreSQL TLS
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          mkdir -p /tmp/scope3-ci-tls
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout /tmp/scope3-ci-tls/server.key -out /tmp/scope3-ci-tls/server.crt
+          docker cp /tmp/scope3-ci-tls/server.key "$PG_CONTAINER:/tmp/scope3-server.key"
+          docker cp /tmp/scope3-ci-tls/server.crt "$PG_CONTAINER:/tmp/scope3-server.crt"
+          docker exec -u root "$PG_CONTAINER" chown postgres:postgres /tmp/scope3-server.key /tmp/scope3-server.crt
+          docker exec -u root "$PG_CONTAINER" chmod 600 /tmp/scope3-server.key
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_cert_file='/tmp/scope3-server.crt'"
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_key_file='/tmp/scope3-server.key'"
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl='on'"
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -c "SELECT pg_reload_conf()"
+          for i in $(seq 1 15); do
+            if [ "$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -At -c 'SHOW ssl')" = on ]; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Test group role capabilities and denied operations
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import psycopg2
+          c=psycopg2.connect(host="localhost",dbname="scope3_test",user="postgres",password="ci-only-test-password")
+          c.autocommit=True
+          q=c.cursor()
+          q.execute("CREATE SCHEMA scope3_market_internal; REVOKE ALL ON SCHEMA scope3_market_internal FROM PUBLIC; CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS")
+          for name in ("cvm_fii_latest.sql","cvm_stock_latest.sql","dividend_yield_engine.sql","admin_mfa.sql","data_health_center.sql"):
+              q.execute(Path("database/sql",name).read_text())
+          for _ in range(2):
+              q.execute(Path("database/sql/cvm_private_staging_candidate.sql").read_text())
+              q.execute(Path("database/sql/cvm_runtime_roles_candidate.sql").read_text())
+              q.execute(Path("database/sql/cvm_checkpoints_candidate.sql").read_text())
+          tables=["cvm_fii_latest","cvm_stock_latest","cvm_fii_monthly_yield_history"]
+          for t in tables:
+              fq="scope3_market_internal."+t
+              for role in ("anon","authenticated","service_role"):
+                  q.execute("SELECT has_table_privilege(%s,%s,'SELECT,INSERT,UPDATE,DELETE')",(role,fq))
+                  assert q.fetchone()==(False,)
+              for role in ("scope3_cvm_writer","scope3_cvm_reader"):
+                  q.execute("SELECT rolcanlogin,rolbypassrls,rolsuper FROM pg_roles WHERE rolname=%s",(role,))
+                  assert q.fetchone()==(False,False,False)
+                  q.execute("SELECT has_table_privilege(%s,%s,'DELETE,TRUNCATE,TRIGGER,REFERENCES')",(role,fq))
+                  assert q.fetchone()==(False,)
+          def allow(role,sql):
+              q.execute("SET ROLE "+role)
+              try:
+                  q.execute(sql)
+                  if q.description:return q.fetchall()
+              finally:q.execute("RESET ROLE")
+          def deny(role,sql):
+              try:allow(role,sql)
+              except (psycopg2.errors.InsufficientPrivilege,psycopg2.errors.CheckViolation):return
+              raise AssertionError("unexpected permission: "+role+" "+sql)
+          writer="scope3_cvm_writer";reader="scope3_cvm_reader"
+          t="scope3_market_internal.cvm_fii_latest"
+          insert="INSERT INTO "+t+"(cnpj,reference_date,document_version,delivery_date,source_url,payload,book_value_status) VALUES ('12345678901234','2026-01-01',1,'2026-01-02','https://example.invalid','{}','VALID')"
+          allow(writer,insert)
+          assert allow(reader,"SELECT count(*) FROM "+t)==[(1,)]
+          assert allow(writer,"SELECT cnpj FROM "+t+" FOR UPDATE")==[("12345678901234",)]
+          allow(writer,"UPDATE "+t+" SET document_version=2")
+          assert allow(reader,"SELECT document_version FROM "+t)==[(2,)]
+          deny(reader,"UPDATE "+t+" SET document_version=3")
+          deny(writer,"UPDATE "+t+" SET publication_allowed=true")
+          deny(writer,"DELETE FROM "+t)
+          deny(writer,"TRUNCATE "+t)
+          for role in (writer,reader):
+              deny(role,"CREATE TABLE scope3_market_internal.unapproved(id int)")
+              deny(role,"SELECT * FROM scope3_market_internal.admin_auth_state")
+              deny(role,"SELECT * FROM scope3_market_internal.data_health_cycles")
+              deny(role,"SELECT * FROM scope3_market_internal.dividend_history_snapshots")
+          history="scope3_market_internal.cvm_fii_monthly_yield_history"
+          q.execute("CREATE ROLE scope3_ci_writer LOGIN PASSWORD 'ci-only-writer-test' IN ROLE scope3_cvm_writer; CREATE ROLE scope3_ci_reader LOGIN PASSWORD 'ci-only-reader-test' IN ROLE scope3_cvm_reader")
+          for username,password in (("scope3_ci_writer","ci-only-writer-test"),("scope3_ci_reader","ci-only-reader-test")):
+              with psycopg2.connect(host="localhost",dbname="scope3_test",user=username,password=password) as login:
+                  with login.cursor() as cur:
+                      cur.execute("SELECT current_user,count(*) FROM "+t+" GROUP BY current_user")
+                      assert cur.fetchone()==(username,1)
+                      cur.execute("SELECT has_table_privilege(current_user,%s,'UPDATE,DELETE')",(history,))
+                      assert cur.fetchone()==(False,)
+          deny(writer,"UPDATE "+history+" SET publication_allowed=false")
+          from modules.cvm_runtime_db import create_cvm_engine,CVMDatabaseConfigurationError
+          base="postgresql+psycopg2://"
+          suffix="@localhost:5432/scope3_test?sslmode=verify-full&sslrootcert=/tmp/scope3-ci-tls/server.crt"
+          wurl=base+"scope3_ci_writer:ci-only-writer-test"+suffix
+          rurl=base+"scope3_ci_reader:ci-only-reader-test"+suffix
+          admin=base+"postgres:ci-only-test-password"+suffix
+          for access,key,url in (("writer","CVM_DATABASE_URL",wurl),("reader","CVM_READ_DATABASE_URL",rurl)):
+              engine=create_cvm_engine(access,{key:url})
+              from sqlalchemy import text
+              with engine.connect() as cx:
+                  assert cx.execute(text("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()")).scalar_one() is True
+              engine.dispose()
+          for bad_url in (wurl.replace("verify-full","require"),wurl.split("?")[0],wurl.replace("localhost","127.0.0.1"),wurl.replace("server.crt","missing.crt"),wurl+"&hostaddr=127.0.0.1"):
+              try:create_cvm_engine("writer",{"CVM_DATABASE_URL":bad_url})
+              except CVMDatabaseConfigurationError:pass
+              else:raise AssertionError("unsafe TLS configuration accepted")
+          print("PASS verified TLS on both actual sessions; five negative TLS scenarios rejected")
+          for access,env in (("writer",{"DATABASE_URL":admin}),("writer",{"CVM_DATABASE_URL":admin}),("writer",{"CVM_DATABASE_URL":rurl}),("reader",{"CVM_READ_DATABASE_URL":wurl}),("writer",{"CVM_DATABASE_URL":wurl,"DATABASE_URL":wurl})):
+              try: create_cvm_engine(access,env)
+              except CVMDatabaseConfigurationError: pass
+              else: raise AssertionError("unsafe engine accepted")
+          print("PASS dedicated engine verified two role identities and rejected five unsafe configurations")
+          from modules.cvm_checkpoints import CVMCollectorDB,run_isolated,CVMCheckpointConflict
+          from datetime import datetime,timezone
+          from concurrent.futures import ThreadPoolExecutor
+          from unittest.mock import patch
+          today=datetime.now(timezone.utc).date().isoformat()
+          engine=create_cvm_engine("writer",{"CVM_DATABASE_URL":wurl})
+          adapter=CVMCollectorDB(engine)
+          key="cvm_stock_internal_last_attempt_utc"
+          def reserve(_):
+              try:adapter.set_setting(key,today);return True
+              except CVMCheckpointConflict:return False
+          with ThreadPoolExecutor(max_workers=2) as pool: assert sum(pool.map(reserve,range(2)))==1
+          assert adapter.get_setting(key)==today
+          adapter.set_setting("cvm_stock_internal_last_success_utc",today)
+          assert adapter.get_setting("cvm_stock_internal_last_success_utc")==today
+          try:adapter.set_setting("cvm_monthly_yield_last_success_utc",today)
+          except CVMCheckpointConflict:pass
+          else:raise AssertionError("orphan success")
+          try:adapter.get_setting("unapproved")
+          except KeyError:pass
+          else:raise AssertionError("unknown setting allowed")
+          for op in ("UPDATE scope3_market_internal.cvm_checkpoints SET day=day","DELETE FROM scope3_market_internal.cvm_checkpoints"):
+              deny(writer,op)
+          deny(reader,"SELECT * FROM scope3_market_internal.cvm_checkpoints")
+          with patch("modules.cvm_checkpoints.create_cvm_engine") as factory:
+              assert run_isolated(False,lambda d:None).startswith("SKIPPED")
+              factory.assert_not_called()
+          with patch.dict("os.environ",{"CVM_DATABASE_URL":wurl},clear=True):
+              assert run_isolated(True,lambda d:d.get_setting(key))==today
+          q.execute("CREATE TABLE public.settings_fixture(k text); GRANT SELECT ON public.settings_fixture TO scope3_cvm_writer")
+          try:create_cvm_engine("writer",{"CVM_DATABASE_URL":wurl})
+          except CVMDatabaseConfigurationError:pass
+          else:raise AssertionError("public grants accepted")
+          q.execute("REVOKE SELECT ON public.settings_fixture FROM scope3_cvm_writer")
+          print("PASS checkpoint race, append-only, orphan success, unknown keys, disabled gate, and public grant rejection")
+          print("PASS independent CI login principals and append-only history")
+          print("PASS exact CVM group roles, idempotent policies, writer read/insert/update and row locks, reader read only, no publication/DDL/delete/admin access")
+          PY
+      - name: Rehearse exact local backup helper with synthetic data
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir "$tmp/bin" "$tmp/destination"
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "CREATE TABLE public.backup_fixture(id int primary key); INSERT INTO public.backup_fixture SELECT generate_series(1,100)"
+          printf '[scope3-backup]\nhost=localhost\nport=5432\ndbname=scope3_test\nuser=postgres\nsslrootcert=/tmp/scope3-server.crt\n' > "$tmp/service"
+          printf 'localhost:5432:scope3_test:postgres:ci-only-test-password\n' > "$tmp/pgpass"
+          docker cp "$tmp/service" "$PG_CONTAINER:/tmp/scope3-service"
+          docker cp "$tmp/pgpass" "$PG_CONTAINER:/tmp/scope3-pgpass"
+          docker exec -u root "$PG_CONTAINER" chmod 600 /tmp/scope3-pgpass
+          printf '#!/bin/sh\nexec docker exec -i -e PGSERVICEFILE=/tmp/scope3-service -e PGPASSFILE=/tmp/scope3-pgpass "$PG_CONTAINER" pg_dump "$@"\n' > "$tmp/bin/pg_dump"
+          openssl rand -hex 32 > "$tmp/pass"
+          export SCOPE3_CI_GPG_PASSFILE="$tmp/pass"
+          printf '#!/bin/sh\nexec /usr/bin/gpg --batch --yes --pinentry-mode loopback --passphrase-file "$SCOPE3_CI_GPG_PASSFILE" "$@"\n' > "$tmp/bin/gpg"
+          chmod 700 "$tmp/bin/"*
+          PATH="$tmp/bin:$PATH" python scripts/backup_app_encrypted.py "$tmp/destination"
+          archive=$(find "$tmp/destination" -name app.dump.gpg)
+          test -n "$archive"
+          test "$(find "$tmp/destination" -type f | wc -l)" = 2
+          docker exec "$PG_CONTAINER" createdb -U postgres scope3_restore
+          # Remove only the empty default schema in the disposable restoration database.
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_restore -v ON_ERROR_STOP=1 -c "DROP SCHEMA public"
+          "$tmp/bin/gpg" --decrypt "$archive" | docker exec -i "$PG_CONTAINER" pg_restore -U postgres --exit-on-error -d scope3_restore
+          test "$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_restore -At -c 'SELECT count(*) FROM public.backup_fixture')" = 100
+          echo "PASS exact backup helper: encrypted stream, digest, isolated restore; no production data"
+
+  cvm-recovery-shadow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.34.2
+      - run: python -m unittest discover -s tests -p test_cvm_income_recovery.py
+      - run: python -m scripts.cvm_income_recovery_audit
+      - run: python -m unittest discover -s tests -p test_cvm_corporate_actions.py
+      - run: python -m unittest discover -s tests -p test_cvm_eps_evidence.py

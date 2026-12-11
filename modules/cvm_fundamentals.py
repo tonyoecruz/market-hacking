@@ -9,6 +9,7 @@ from collections import defaultdict, Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from .cvm_extractor import open_archive, read_csv_rows, parse_reference_date
+from .financial_data_quality import income_diagnostic
 
 logger = logging.getLogger(__name__)
 ACCOUNT_CODES = {
@@ -234,6 +235,8 @@ def _income_status(record, suffix=''):
     total, parent, minority = (record.get(k + suffix) for k in INCOME_PARTS)
     if any(v is None for v in (total, parent, minority)):
         return 'INCOMPLETE'
+    if total != 0 and parent == minority == 0:
+        return 'INCONSISTENT'
     return 'VALID' if _close(total, parent + minority) else 'INCONSISTENT'
 
 
@@ -282,8 +285,14 @@ def calculate_ttm(metric, reference, quarterly, annual):
 def build_company_fundamentals(year):
     annual = load_financial_statements('dfp', year-1)
     quarterly = load_financial_statements('itr', year)
-    documents = dict(annual)
-    documents.update(quarterly)
+    return build_company_fundamentals_from_documents(annual, quarterly)
+
+
+def build_company_fundamentals_from_documents(annual, quarterly):
+    """Use supplied consolidated documents without downloading them again."""
+    documents = dict(quarterly)
+    # Annual report is authoritative at the same reference date.
+    documents.update(annual)
     latest = {}
     for cnpj, reference in documents:
         latest[cnpj] = max(reference, latest.get(cnpj, reference))
@@ -297,17 +306,20 @@ def build_company_fundamentals(year):
             periods = _periods(reference, doc, annual.get((cnpj, date(reference.year-1,12,31))))
             statuses = [_income_status(p) for p in periods]
             record['income_period_residuals'] = [_income_residual(p) for p in periods]
+            record['income_period_diagnostics'] = [income_diagnostic(*(p.get(k) for k in INCOME_PARTS)) for p in periods]
             for metric in INCOME_FIELDS:
                 record[metric+'_ttm'] = _ttm(metric, periods)
         elif (reference.month, reference.day) == (12,31):
             period = _income(doc, date(reference.year,1,1), reference, 'ULTIMO')
             statuses = [_income_status(period)]
             record['income_period_residuals'] = [_income_residual(period)]
+            record['income_period_diagnostics'] = [income_diagnostic(*(period.get(k) for k in INCOME_PARTS))]
             for metric in INCOME_FIELDS:
                 record[metric+'_ttm'] = period[metric] if metric not in INCOME_PARTS[1:] or statuses[0] == 'VALID' else None
         else:
             statuses = []
             record['income_period_residuals'] = []
+            record['income_period_diagnostics'] = []
             record.update({metric+'_ttm': None for metric in INCOME_FIELDS})
         record['income_period_quality'] = statuses
         record['balance_status'] = validate_balance(record)

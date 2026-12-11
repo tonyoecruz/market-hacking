@@ -1,0 +1,24 @@
+# Controlled Financial Release — operational runbook (not authorization)
+
+Baseline: production ae00af66a80ac3640df13448d4cef9b37a26e0dd, Render scope3-app. Financial PR #1 stays draft. No new paid resource.
+
+## Go/no-go before any production mutation
+- Exact PR head financial + security gates green, both required on main and strict up-to-date branch policy independently verified. Render checksPass and /health confirmed.
+- Owner enrolls MFA privately, confirms authenticated Health Center and logout; verify alert delivery and scheduled monitor.
+- Encrypted backup and independent restore verified. Use official Supabase CLI procedure for roles/schema/data and separate Storage object export. Inventory auth configuration, secrets, migration history; never commit them. Local helper scripts/backup_app_encrypted.py is app-schema-only, streams AES256 encrypted data and verifies digest, not complete DR. Run on trusted workstation outside synced/Git directories, official CA + libpq service scope3-backup with local pgpass. No production backup in Actions. Record RPO/RTO and restore evidence privately.
+- Confirm actual app DB identity and TLS configuration, current user/session user, CA hostname verification, direct or session pooler. Server-side TLS observed is not proof of client verification. CVM URLs require verify-full and absolute trusted CA path; no extra URL query parameters. Test actual writer/reader credentials privately with no data mutation. Check inherited grants and non-owner identity. No credential rotation or change to current app startup DDL in this release.
+- Source data remains private; no publication approval from IPE topic/ratio hints or accounting corroboration. Legacy data path review is required before public release.
+
+## Migration and deployment sequence (after all preconditions)
+1. Record current deployment ID, configuration key names (not values), schema catalog, backup ID, previous scheduler behavior and baseline health/readiness. Review whether new scheduler defaults would disable legacy jobs; preserve agreed legacy behavior or block release.
+2. Apply exact reviewed private CVM staging SQL, runtime role SQL, then checkpoint SQL in bounded transaction(s); set lock_timeout 5s, statement_timeout 30s, stop on error. Use Supabase migration tooling and record versions. Verify four tables, RLS, ACLs, publication=false constraints, initial zero rows. Do not run broad dividend/event migrations in this step.
+3. Provision writer/reader login credentials privately. Confirm TLS, actual role matrix and all negative access checks. Keep master CVM controls and individual flags disabled. No production grants to API roles. Do not remove old role or existing access.
+4. Merge reviewed draft only after required checks and go decision. Render auto deploy after checks pass. Verify deployment SHA, /health, /ready, login conventional/Google, anonymous admin denial, authenticated MFA/Health Center/logout, no new collector activity, public rankings unchanged or reviewed differences. Compare errors and resource telemetry to baseline. If failure, stop and roll back.
+5. Enable history monitoring only after schema confirmed; enable one new collector per change window with explicit master and individual flag and verified legacy configuration. Order FII, stock, monthly yield. Initial auto-update remains off. Observe one complete successful cycle and replay/idempotence, verify data age, counts, quality, RLS, no public writes, checkpoints, resource usage. Do not enable next on failure. For failures after daily reservation do not delete checkpoint; diagnose and retry next authorized cycle. Never disable legacy until proven substitute and approved change record.
+6. Suggested stop thresholds for first pilot: any unauthorized/public write, failed readiness/security, RLS/grant violation, unverified source, repeated collector failure, sustained memory above 80% of instance, DB size above 80% of verified quota or significant regression against baseline. These are proposed operational limits, not measured service guarantees. Record actual telemetry and approve before activation.
+
+## Rollback
+Disable new collector flags first. Preserve private data/checkpoints for diagnosis. Roll back to last known secure release ae00af66 if application regression; never use compromised older release. Verify Render deployment and env compatibility, readiness, login and admin boundaries. Do not DROP new tables or restore database blindly; additive migrations can remain isolated. Restore only for verified data loss via separate reviewed recovery procedure. Recheck alerts, record incident and block subsequent activation.
+
+## Evidence still outstanding
+Actual full production backup/restore, owner MFA, ruleset strict + financial required gate, actual backend/collector TLS and grants, production migration and activation, issuer notes/accounting approval and event effective terms. No merge while outstanding.

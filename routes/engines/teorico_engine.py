@@ -42,7 +42,7 @@ def _col(df: pd.DataFrame, name: str) -> bool:
 def _safe(df: pd.DataFrame, col: str) -> pd.Series:
     """Return numeric series or NaN series if column missing."""
     if col in df.columns:
-        return pd.to_numeric(df[col], errors='coerce')
+        return pd.to_numeric(df[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
     return pd.Series([float('nan')] * len(df), index=df.index)
 
 
@@ -63,8 +63,9 @@ def _model_graham(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
 
     lpa = _safe(df, 'lpa')
     vpa = _safe(df, 'vpa')
-    graham_term = 22.5 * lpa * vpa
-    df['_vi'] = graham_term.apply(lambda x: math.sqrt(x) if x > 0 else float('nan'))
+    valid = (lpa > 0) & (vpa > 0) & np.isfinite(lpa) & np.isfinite(vpa)
+    graham_term = (22.5 * lpa * vpa).where(valid)
+    df['_vi'] = np.sqrt(graham_term.where(np.isfinite(graham_term)))
     df['_upside'] = (df['_vi'] / df['price'] - 1).where(df['price'] > 0)
     df = df.dropna(subset=['_vi', '_upside'])
     df = df.sort_values('_upside', ascending=False)
@@ -92,8 +93,8 @@ def _model_bazin(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     dy = _safe(df, 'dy')
     price = _safe(df, 'price')
 
-    # Normalize DY (some dbs store as 0-1, others as 0-100)
-    dy_norm = dy.apply(lambda x: x / 100 if x > 5 else x)
+    # Input contract: ratios are decimal; no magnitude-based guessing
+    dy_norm = dy
     div_anual = dy_norm * price
     df['_preco_teto'] = div_anual / 0.06
     df['_upside'] = (df['_preco_teto'] / price - 1).where(price > 0)
@@ -142,7 +143,7 @@ def _model_dividendos(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     caveats = []
     dy = _safe(df, 'dy')
     # Normalize DY
-    dy_norm = dy.apply(lambda x: x / 100 if x > 5 else x)
+    dy_norm = dy
     df = df.copy()
     df['_dy_norm'] = dy_norm
     df = df[df['_dy_norm'] > 0.06].copy()
@@ -150,7 +151,7 @@ def _model_dividendos(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     # Payout filter 30–80% (now available in DB)
     if _col(df, 'payout'):
         payout = _safe(df[df['payout'] > 0], 'payout')
-        payout_norm = payout.apply(lambda x: x / 100 if x > 5 else x)
+        payout_norm = payout
         df = df.loc[df.index.isin(payout_norm.index)]
         df = df[(payout_norm >= 0.30) & (payout_norm <= 0.80)]
     else:
@@ -168,14 +169,10 @@ def _model_valor(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     Sort    : Ascending EV/EBITDA, then ascending P/VP
     """
     caveats = []
-    # Use real EV/EBITDA if available, fall back to EV/EBIT
-    if _col(df, 'ev_ebitda'):
-        ev_col = 'ev_ebitda'
-    else:
-        ev_col = 'ev_ebit'
-        caveats.append('EV/EBITDA não disponível — usando EV/EBIT como proxy.')
-
-    df = df[_safe(df, ev_col) > 0].copy()
+    ev_col = 'ev_ebitda'
+    if not _col(df, ev_col) or not _col(df, 'pvp'):
+        return df.head(0), {}, ['EV/EBITDA e P/VP são obrigatórios; nenhum proxy utilizado.']
+    df = df[(_safe(df, ev_col) > 0) & (_safe(df, 'pvp') > 0)].copy()
     df['_rank_evb'] = _safe(df, ev_col).rank(ascending=True, method='min')
     df['_rank_pvp'] = _safe(df, 'pvp').rank(ascending=True, method='min', na_option='bottom')
     df['_score'] = df['_rank_evb'] + df['_rank_pvp']
@@ -199,8 +196,8 @@ def _model_crescimento(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     df = df.copy()
     df = df[(df['pl'] > 0) & (df['cagr_lucros'] > 0)].copy()
     cagr = _safe(df, 'cagr_lucros')
-    # Normalize CAGR (some dbs store as decimal 0-1, others as percent)
-    cagr_pct = cagr.apply(lambda x: x if x > 1 else x * 100)
+    # Convert canonical decimal CAGR to percentage points for PEG
+    cagr_pct = cagr * 100
     df['_peg'] = df['pl'] / cagr_pct.replace(0, float('nan'))
     df = df.dropna(subset=['_peg'])
     df = df[df['_peg'] > 0]
@@ -219,25 +216,12 @@ def _model_rentabilidade(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     caveats = []
     df = df.copy()
 
-    # Margem Líquida filter — real column now available
-    if _col(df, 'margem_liquida'):
-        ml = _safe(df, 'margem_liquida')
-        ml_norm = ml.apply(lambda x: x / 100 if x > 5 else x)  # handle % vs ratio
-        df = df[ml_norm > 0.10].copy()
-    elif _col(df, 'roic'):
-        df = df[df['roic'] > 0.10].copy()
-        caveats.append('Margem Líquida indisponível nesta atualização — usando ROIC > 10% como proxy.')
-    else:
-        caveats.append('Filtro de Margem Líquida omitido — dado não disponível.')
-
-    # DívLiq/EBITDA < 2 — real column now available
-    if _col(df, 'div_liq_ebitda'):
-        df = df[_safe(df, 'div_liq_ebitda').fillna(999) < 2].copy()
-    elif _col(df, 'div_pat'):
-        df = df[df['div_pat'].fillna(999) < 2].copy()
-        caveats.append('Dív.Líq/EBITDA indisponível nesta atualização — usando Dív/Patrim. como proxy.')
-    else:
-        caveats.append('Filtro de Dív.Líq/EBITDA omitido — dado não disponível.')
+    required = ('margem_liquida', 'div_liq_ebitda', 'roe', 'roic')
+    if not all(_col(df, col) for col in required):
+        return df.head(0), {}, ['Indicadores obrigatórios de rentabilidade ausentes; nenhum proxy utilizado.']
+    valid = (_safe(df, 'margem_liquida') > 0.10) & (_safe(df, 'div_liq_ebitda') < 2)
+    valid &= _safe(df, 'roe').notna() & _safe(df, 'roic').notna()
+    df = df.loc[valid].copy()
 
     df['_rank_roe']  = _safe(df, 'roe').rank(ascending=False, method='min', na_option='bottom')
     df['_rank_roic'] = _safe(df, 'roic').rank(ascending=False, method='min', na_option='bottom')
@@ -261,7 +245,7 @@ def _model_gordon(df: pd.DataFrame) -> tuple[pd.DataFrame, dict, list]:
     price = _safe(df, 'price')
     df = df.copy()
 
-    dy_norm = dy.apply(lambda x: x / 100 if x > 5 else x)
+    dy_norm = dy
     div_proj = dy_norm * price
     df['_gordon'] = div_proj / (GORDON_K - GORDON_G)
     df['_upside'] = (df['_gordon'] / price - 1).where(price > 0)
@@ -344,12 +328,6 @@ def apply_teorico_mode(
 
     df = df_universe.copy()
 
-    # Ensure ROE computed
-    if 'roe' not in df.columns:
-        lpa = pd.to_numeric(df.get('lpa', float('nan')), errors='coerce')
-        vpa = pd.to_numeric(df.get('vpa', float('nan')), errors='coerce')
-        df['roe'] = lpa / vpa.replace(0, float('nan'))
-
     try:
         df_ranked, score_col, caveats = model_fn(df)
     except Exception as e:
@@ -357,9 +335,7 @@ def apply_teorico_mode(
         return df_universe.head(0), {}, [f"Erro ao executar modelo: {str(e)}"]
 
     # Post-hoc liquidity filter
-    if min_liq > 0 and 'liquidezmediadiaria' in df_ranked.columns:
-        df_ranked = df_ranked[
-            df_ranked['liquidezmediadiaria'].fillna(0) >= min_liq
-        ]
+    if min_liq > 0:
+        df_ranked = df_ranked[_safe(df_ranked, 'liquidezmediadiaria') >= min_liq]
 
     return df_ranked.head(100), score_col, caveats

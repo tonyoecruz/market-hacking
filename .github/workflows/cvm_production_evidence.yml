@@ -1,0 +1,33 @@
+name: SCOPE3 Production Evidence Audit
+on:
+  push:
+    branches: ["ops/financial-production-evidence", "ops/controlled-financial-release"]
+    paths: ["scripts/cvm_ipe_document_probe.py","scripts/cvm_eps_scale_audit.py","modules/cvm_eps_evidence.py","tests/test_cvm_eps_evidence.py",".github/workflows/cvm_production_evidence.yml"]
+permissions:
+  contents: read
+jobs:
+  eps-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.32.5
+      - run: python -m unittest discover -s tests -p test_cvm_eps_evidence.py
+      - run: python -m scripts.cvm_eps_scale_audit
+  ipe-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.32.5 pypdf==6.12.0
+      - run: python -m scripts.cvm_ipe_document_probe

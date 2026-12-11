@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 def _safe(df: pd.DataFrame, col: str) -> pd.Series:
     """Return numeric series or NaN series if column missing."""
     if col in df.columns:
-        return pd.to_numeric(df[col], errors='coerce')
+        return pd.to_numeric(df[col], errors='coerce').replace([np.inf, -np.inf], np.nan)
     return pd.Series([float('nan')] * len(df), index=df.index)
 
 
@@ -40,9 +40,9 @@ def _norm(s: pd.Series) -> pd.Series:
 
 
 def _dy_pct(df: pd.DataFrame) -> pd.Series:
-    """Normalize DY to percentage (0.08 → 8.0, 8.0 stays 8.0)."""
+    """Convert canonical decimal DY to percentage points."""
     dy = _safe(df, 'dy')
-    return dy.apply(lambda x: x * 100 if 0 < x < 1 else x)
+    return dy * 100
 
 
 def _quality_score(df: pd.DataFrame) -> pd.Series:
@@ -100,7 +100,7 @@ def _model_renda_constante(df: pd.DataFrame) -> tuple:
     # Vacância filter
     if _col(df, 'vacancia'):
         vac = _safe(df, 'vacancia')
-        vac_norm = vac.apply(lambda x: x / 100 if x > 1 else x)
+        vac_norm = vac
         df = df[vac_norm < 0.15]
     else:
         caveats.append("Vacância Física não disponível — filtro omitido.")
@@ -186,7 +186,7 @@ def _model_bazin_fii(df: pd.DataFrame) -> tuple:
     price = _safe(df, 'price')
 
     # Normalize DY to decimal
-    dy_dec = dy.apply(lambda x: x / 100 if x > 1 else x)
+    dy_dec = dy
 
     # Annual dividend = DY_decimal * Price
     div_anual = dy_dec * price
@@ -291,7 +291,7 @@ def _model_qualidade_premium(df: pd.DataFrame) -> tuple:
     # Vacancy filter
     if _col(df, 'vacancia'):
         vac = _safe(df, 'vacancia')
-        vac_norm = vac.apply(lambda x: x / 100 if x > 1 else x)
+        vac_norm = vac
         df = df[vac_norm < 0.10]
     else:
         caveats.append("Vacância Física não disponível — filtro omitido.")
@@ -356,9 +356,21 @@ def apply_fiis_strategy(
         return df_universe.head(100), {}, [f"Modelo '{strategy}' não encontrado."]
 
     df = df_universe.copy()
+    valid = pd.Series(True, index=df.index)
+    for col in ('price', 'dy', 'pvp', 'liquidezmediadiaria'):
+        values = _safe(df, col)
+        valid &= values.notna() & np.isfinite(values) & (values > 0)
+    excluded = int((~valid).sum())
+    df = df.loc[valid].copy()
+    quality_notes = []
+    if excluded:
+        quality_notes.append(f"{excluded} FIIs excluídos por dados essenciais ausentes ou inválidos.")
+    if df.empty:
+        return df, {}, quality_notes + ["Nenhum FII com dados essenciais válidos."]
 
     try:
         df_ranked, score_col, caveats = model_fn(df)
+        caveats = quality_notes + caveats
     except Exception as e:
         logger.error(f"[fiis_engine] error in model '{strategy}': {e}", exc_info=True)
         return df_universe.head(0), {}, [f"Erro ao executar modelo: {str(e)}"]

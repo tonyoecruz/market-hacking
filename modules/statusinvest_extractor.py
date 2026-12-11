@@ -208,7 +208,7 @@ def get_br_stocks_statusinvest():
         ]
         for col in numeric_cols:
             if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+                df[col] = pd.to_numeric(df[col], errors='coerce')
 
         # StatusInvest returns percentages as whole numbers (e.g. 15.0 = 15%)
         # App stores as ratios (0.15 = 15%)
@@ -262,11 +262,11 @@ def get_br_fiis_statusinvest():
         numeric_cols = ['price', 'pvp', 'dy', 'liquidezmediadiaria']
         for col in numeric_cols:
             if col in df.columns:
-                 df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+                 df[col] = pd.to_numeric(df[col], errors='coerce')
 
         # Normalize percentages
         if 'dy' in df.columns:
-            df['dy'] = pd.to_numeric(df['dy'], errors='coerce').fillna(0)
+            df['dy'] = pd.to_numeric(df['dy'], errors='coerce')
             df['dy'] = df['dy'] / 100.0
 
         return df
