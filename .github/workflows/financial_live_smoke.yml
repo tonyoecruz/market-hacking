@@ -36,3 +36,5 @@ jobs:
               print("PASS FINANCIAL API",path,"rows",len(rows),"total",data.get("total_count"))
           print("PASS live HTTP; no data contents or credentials logged")
           PY
+
+# Repeat after confirmed Render live deploy dep-dce84gvb9u1s73capt60.
