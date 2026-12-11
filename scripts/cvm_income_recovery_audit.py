@@ -65,7 +65,7 @@ for kind,y in sources:
             individual_income[tuple(str(v) for v in k)]="CORROBORATES" if vals=={parent} else "MISSING_OR_AMBIGUOUS" if len(vals)!=1 or None in vals else "DIFFERENT_SCOPE_OR_VALUE"
             counts["CANDIDATE"]+=1;found[k[0]]+=1
         else:counts["REVIEW"]+=1
-complete=0; coverage=Counter(); original_valid=0; review_groups=Counter(); label_groups=Counter(); original_attribution=Counter(); complete_ids=set(); ind_periods=Counter(); ind_companies=Counter(); review_matrix=Counter()
+complete=0; coverage=Counter(); original_valid=0; review_groups=Counter(); label_groups=Counter(); original_attribution=Counter(); complete_ids=set(); ind_periods=Counter(); ind_companies=Counter(); review_matrix=Counter(); priority_filings=defaultdict(set)
 for cnpj,record in records.items():
     if record["net_income_status"]=="VALID":
         original_valid+=1
@@ -97,6 +97,10 @@ for cnpj,record in records.items():
         review_groups["+".join(sorted(flags))]+=1
         ind_companies["+".join(sorted(ind_flags))]+=1
         review_matrix[("+".join(sorted(flags)), "+".join(sorted(ind_flags)))]+=1
+        if flags=={"ZERO_ORIGINAL_ATTRIBUTION"} and ind_flags=={"CORROBORATES"}:
+            for ev in result["period_trace"]:
+                k=ev["key"]; ref=date.fromisoformat(k[1]); kind=docs[(cnpj,ref)]["source"]
+                priority_filings[(kind,ref.year)].add((cnpj,ref,int(k[2])))
         for k,v in result["candidate_indicators"].items():
             if k in ("roe_closing_equity_proxy","roa_closing_assets_proxy","margem_liquida") and v is not None:coverage[k]+=1
 print("RECOVERY_COUNTS",json.dumps({"universe":len(records),"original_valid":original_valid,"candidate_periods":len(recovered_periods),"companies_with_candidate":len(found),"complete_shadow_ttm":complete,"remaining_review":len(records)-original_valid-complete},sort_keys=True))
@@ -112,3 +116,27 @@ assert sum(review_groups.values())==complete
 assert sum(ind_companies.values())==complete
 assert complete>0
 print("PASS shadow TTM, original records unchanged, no publication or DB writes")
+
+# Review queue: official document index, never assume a newer version is equivalent.
+from urllib.parse import urlsplit
+filing_urls=defaultdict(set)
+for (kind,y),keys in sorted(priority_filings.items()):
+    with f.open_archive(kind,y) as z:
+        member=f._select_file(z,kind+"_cia_aberta_"+str(y))
+        for row in f.read_csv_rows(z,member):
+            key=(f.normalize_cnpj(row.get("CNPJ_CIA")),f.parse_reference_date(row.get("DT_REFER")),f.document_version(row.get("VERSAO")))
+            if key not in keys:continue
+            link=str(row.get("LINK_DOC") or "")
+            u=urlsplit(link)
+            if u.scheme=="https" and u.hostname in {"www.rad.cvm.gov.br","rad.cvm.gov.br","dados.cvm.gov.br","www.cvm.gov.br"} and not u.username and not u.password:
+                filing_urls[(kind,*key)].add(link)
+summary=Counter(); issuer_status=defaultdict(list)
+for (kind,y),keys in sorted(priority_filings.items()):
+    for key in sorted(keys):
+        links=filing_urls[(kind,*key)]
+        status="EXACT_DOCUMENT_LOCATED" if len(links)==1 else "MISSING_OR_AMBIGUOUS"
+        summary[status]+=1;issuer_status[key[0]].append(status)
+        print("PRIORITY_REVIEW",json.dumps({"cnpj":key[0],"reference":str(key[1]),"version":key[2],"source":kind,"url":next(iter(links)) if len(links)==1 else None,"status":status,"publication_allowed":False}))
+print("PRIORITY_FILING_INDEX",json.dumps(summary,sort_keys=True))
+print("PRIORITY_ISSUERS",len(issuer_status),"FULL_LINK_COVERAGE",sum(all(x=="EXACT_DOCUMENT_LOCATED" for x in s) for s in issuer_status.values()))
+print("PASS review queue only; notes and accounting approval still required")
