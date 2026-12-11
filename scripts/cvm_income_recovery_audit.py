@@ -65,7 +65,7 @@ for kind,y in sources:
             individual_income[tuple(str(v) for v in k)]="CORROBORATES" if vals=={parent} else "MISSING_OR_AMBIGUOUS" if len(vals)!=1 or None in vals else "DIFFERENT_SCOPE_OR_VALUE"
             counts["CANDIDATE"]+=1;found[k[0]]+=1
         else:counts["REVIEW"]+=1
-complete=0; coverage=Counter(); original_valid=0; review_groups=Counter(); label_groups=Counter(); original_attribution=Counter(); complete_ids=set(); ind_periods=Counter(); ind_companies=Counter()
+complete=0; coverage=Counter(); original_valid=0; review_groups=Counter(); label_groups=Counter(); original_attribution=Counter(); complete_ids=set(); ind_periods=Counter(); ind_companies=Counter(); review_matrix=Counter()
 for cnpj,record in records.items():
     if record["net_income_status"]=="VALID":
         original_valid+=1
@@ -96,6 +96,7 @@ for cnpj,record in records.items():
             original_attribution[tag]+=1; flags.add(tag)
         review_groups["+".join(sorted(flags))]+=1
         ind_companies["+".join(sorted(ind_flags))]+=1
+        review_matrix[("+".join(sorted(flags)), "+".join(sorted(ind_flags)))]+=1
         for k,v in result["candidate_indicators"].items():
             if k in ("roe_closing_equity_proxy","roa_closing_assets_proxy","margem_liquida") and v is not None:coverage[k]+=1
 print("RECOVERY_COUNTS",json.dumps({"universe":len(records),"original_valid":original_valid,"candidate_periods":len(recovered_periods),"companies_with_candidate":len(found),"complete_shadow_ttm":complete,"remaining_review":len(records)-original_valid-complete},sort_keys=True))
@@ -105,6 +106,8 @@ print("ORIGINAL_ATTRIBUTION_PERIODS",json.dumps(original_attribution,sort_keys=T
 print("DMPL_RECOVERED_LABELS",json.dumps(label_groups,sort_keys=True))
 print("INDIVIDUAL_DRE_PERIOD_EVIDENCE",json.dumps(ind_periods,sort_keys=True))
 print("INDIVIDUAL_DRE_COMPANY_EVIDENCE",json.dumps(ind_companies,sort_keys=True))
+print("RECOVERY_REVIEW_MATRIX",json.dumps({"|".join(k):v for k,v in review_matrix.items()},sort_keys=True))
+assert sum(review_matrix.values())==complete
 assert sum(review_groups.values())==complete
 assert sum(ind_companies.values())==complete
 assert complete>0
