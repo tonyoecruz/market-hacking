@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from hashlib import sha256
 from urllib.parse import urlsplit
 from io import BytesIO
-import json
+import json,re
 import requests
 from pypdf import PdfReader
 from modules.cvm_extractor import SOURCES,open_archive,read_csv_rows
@@ -35,7 +35,7 @@ for kind,token in topics.items():
         used.add(cnpj);selected+=1
         url=str(r.get("Link_Download") or "")
         u=urlsplit(url)
-        status="URL_REJECTED"; digest=None; pages=0; signals=[]
+        status="URL_REJECTED"; digest=None; pages=0; signals=[]; page_evidence=[]
         try:
             if u.scheme!="https" or u.hostname not in {"www.rad.cvm.gov.br","rad.cvm.gov.br","dados.cvm.gov.br","www.cvm.gov.br"} or u.username or u.password or u.port not in (None,443):
                 raise ValueError("URL_REJECTED")
@@ -51,7 +51,13 @@ for kind,token in topics.items():
             if pdf.is_encrypted:raise ValueError("ENCRYPTED")
             pages=len(pdf.pages)
             if pages>30:raise ValueError("PAGE_LIMIT")
-            body=normalize_text(" ".join((p.extract_text() or "") for p in pdf.pages))
+            page_text=[normalize_text(p.extract_text() or "") for p in pdf.pages]
+            body=" ".join(page_text)
+            for i,content in enumerate(page_text,1):
+                if token not in content:continue
+                ratio_hint=bool(re.search(r"\b\d+[,.]?\d*\s*(?:ACOES?\s+)?(?:PARA|POR|:)\s*\d+[,.]?\d*",content))
+                date_hint=bool(re.search(r"\b\d{1,2}/\d{1,2}/\d{4}\b|\b\d{1,2} DE [A-Z]+ DE \d{4}\b",content))
+                page_evidence.append({"page":i,"ratio_hint":ratio_hint,"date_hint":date_hint,"approval_hint":"APROVAD" in content,"proposal_hint":"PROPOSTA" in content,"cancellation_hint":"CANCELAD" in content})
             if not body:raise ValueError("TEXT_UNAVAILABLE")
             signals=[k for k in (token,"APROVAD","PROPOSTA","DATA DE","CANCELAD","RATIFIC","ACAO","ACOES") if k in body]
             status="TOPIC_IN_PDF" if token in body else "TOPIC_NOT_CONFIRMED"
@@ -60,7 +66,7 @@ for kind,token in topics.items():
         except Exception:
             status="FETCH_OR_PARSE_REVIEW"
         results[kind+"|"+status]+=1
-        print("IPE_EVIDENCE",json.dumps({"kind":kind,"cnpj":cnpj,"protocol":protocol,"delivery":str(delivery),"version":r.get("Versao"),"url":url if u.hostname in {"www.rad.cvm.gov.br","rad.cvm.gov.br","dados.cvm.gov.br","www.cvm.gov.br"} else None,"status":status,"sha256":digest,"pages":pages,"signals":signals,"publication_allowed":False},ensure_ascii=True))
+        print("IPE_EVIDENCE",json.dumps({"kind":kind,"cnpj":cnpj,"protocol":protocol,"delivery":str(delivery),"version":r.get("Versao"),"url":url if u.hostname in {"www.rad.cvm.gov.br","rad.cvm.gov.br","dados.cvm.gov.br","www.cvm.gov.br"} else None,"status":status,"sha256":digest,"pages":pages,"signals":signals,"page_evidence":page_evidence,"publication_allowed":False},ensure_ascii=True))
         if selected>=4:break
 print("IPE_PDF_RESULTS",json.dumps(results,sort_keys=True))
 assert sum(results.values())>0
