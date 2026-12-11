@@ -1,7 +1,7 @@
 name: SCOPE3 Data Quality CI
 on:
   push:
-    branches: ["main", "scope3/data-quality-ci", "ops/financial-release-corporate-actions", "ops/financial-production-evidence"]
+    branches: ["main", "scope3/data-quality-ci", "ops/financial-release-corporate-actions", "ops/financial-production-evidence", "ops/controlled-financial-release"]
   pull_request:
     branches: ["main"]
 permissions:
@@ -108,6 +108,26 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install psycopg2-binary==2.9.13 sqlalchemy==2.0.59
+      - name: Configure disposable PostgreSQL TLS
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          mkdir -p /tmp/scope3-ci-tls
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout /tmp/scope3-ci-tls/server.key -out /tmp/scope3-ci-tls/server.crt
+          docker cp /tmp/scope3-ci-tls/server.key "$PG_CONTAINER:/tmp/scope3-server.key"
+          docker cp /tmp/scope3-ci-tls/server.crt "$PG_CONTAINER:/tmp/scope3-server.crt"
+          docker exec -u root "$PG_CONTAINER" chown postgres:postgres /tmp/scope3-server.key /tmp/scope3-server.crt
+          docker exec -u root "$PG_CONTAINER" chmod 600 /tmp/scope3-server.key
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_cert_file='/tmp/scope3-server.crt'"
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl_key_file='/tmp/scope3-server.key'"
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET ssl='on'"
+          docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -c "SELECT pg_reload_conf()"
+          for i in $(seq 1 15); do
+            if [ "$(docker exec "$PG_CONTAINER" psql -U postgres -d scope3_test -At -c 'SHOW ssl')" = on ]; then exit 0; fi
+            sleep 1
+          done
+          exit 1
       - name: Test group role capabilities and denied operations
         run: |
           python - <<'PY'
@@ -173,13 +193,21 @@ jobs:
           deny(writer,"UPDATE "+history+" SET publication_allowed=false")
           from modules.cvm_runtime_db import create_cvm_engine,CVMDatabaseConfigurationError
           base="postgresql+psycopg2://"
-          suffix="@localhost:5432/scope3_test"
+          suffix="@localhost:5432/scope3_test?sslmode=verify-full&sslrootcert=/tmp/scope3-ci-tls/server.crt"
           wurl=base+"scope3_ci_writer:ci-only-writer-test"+suffix
           rurl=base+"scope3_ci_reader:ci-only-reader-test"+suffix
           admin=base+"postgres:ci-only-test-password"+suffix
           for access,key,url in (("writer","CVM_DATABASE_URL",wurl),("reader","CVM_READ_DATABASE_URL",rurl)):
               engine=create_cvm_engine(access,{key:url})
+              from sqlalchemy import text
+              with engine.connect() as cx:
+                  assert cx.execute(text("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()")).scalar_one() is True
               engine.dispose()
+          for bad_url in (wurl.replace("verify-full","require"),wurl.split("?")[0],wurl.replace("localhost","127.0.0.1"),wurl.replace("server.crt","missing.crt"),wurl+"&hostaddr=127.0.0.1"):
+              try:create_cvm_engine("writer",{"CVM_DATABASE_URL":bad_url})
+              except CVMDatabaseConfigurationError:pass
+              else:raise AssertionError("unsafe TLS configuration accepted")
+          print("PASS verified TLS on both actual sessions; five negative TLS scenarios rejected")
           for access,env in (("writer",{"DATABASE_URL":admin}),("writer",{"CVM_DATABASE_URL":admin}),("writer",{"CVM_DATABASE_URL":rurl}),("reader",{"CVM_READ_DATABASE_URL":wurl}),("writer",{"CVM_DATABASE_URL":wurl,"DATABASE_URL":wurl})):
               try: create_cvm_engine(access,env)
               except CVMDatabaseConfigurationError: pass
