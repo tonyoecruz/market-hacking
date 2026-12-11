@@ -1,0 +1,21 @@
+name: SCOPE3 Capital and Event Audit
+on:
+  push:
+    branches: ["ops/financial-release-corporate-actions"]
+    paths: ["scripts/cvm_capital_event_audit.py","modules/cvm_corporate_actions.py","tests/test_cvm_corporate_actions.py",".github/workflows/cvm_capital_event_audit.yml"]
+permissions:
+  contents: read
+jobs:
+  capital-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.34.2
+      - run: python -m unittest discover -s tests -p test_cvm_corporate_actions.py
+      - run: python -m scripts.cvm_capital_event_audit
