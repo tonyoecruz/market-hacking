@@ -58,7 +58,7 @@ for kind,y in sources:
             recovered_periods[k]=candidate
             counts["CANDIDATE"]+=1;found[k[0]]+=1
         else:counts["REVIEW"]+=1
-complete=0; coverage=Counter(); original_valid=0
+complete=0; coverage=Counter(); original_valid=0; review_groups=Counter(); label_groups=Counter(); original_attribution=Counter(); complete_ids=set()
 for cnpj,record in records.items():
     if record["net_income_status"]=="VALID":
         original_valid+=1
@@ -71,9 +71,28 @@ for cnpj,record in records.items():
         assert result["candidate_indicators"]["publication_allowed"] is False
         assert result["values"]["parent_net_income_ttm"]+result["values"]["noncontrolling_net_income_ttm"]==result["values"]["consolidated_net_income_ttm"]
         complete+=1
+        complete_ids.add(cnpj)
+        flags=set()
+        for ev in result["period_trace"]:
+            if ev["method"]=="ORIGINAL_DRE":continue
+            label_groups[ev["dmpl_label"]]+=1
+            from decimal import Decimal
+            orig=ev["dre_original_brl"]; p,m,t=map(Decimal,ev["dmpl_values_brl"])
+            a=Decimal(orig["parent_net_income"]) if orig["parent_net_income"] is not None else None
+            b=Decimal(orig["noncontrolling_net_income"]) if orig["noncontrolling_net_income"] is not None else None
+            if a is None or b is None:tag="MISSING_ORIGINAL_ATTRIBUTION"
+            elif a==b==0 and t!=0:tag="ZERO_ORIGINAL_ATTRIBUTION"
+            elif a!=p or b!=m:tag="NONZERO_ORIGINAL_CONFLICT"
+            else:tag="OTHER_REVIEW"
+            original_attribution[tag]+=1; flags.add(tag)
+        review_groups["+".join(sorted(flags))]+=1
         for k,v in result["candidate_indicators"].items():
             if k in ("roe_closing_equity_proxy","roa_closing_assets_proxy","margem_liquida") and v is not None:coverage[k]+=1
 print("RECOVERY_COUNTS",json.dumps({"universe":len(records),"original_valid":original_valid,"candidate_periods":len(recovered_periods),"companies_with_candidate":len(found),"complete_shadow_ttm":complete,"remaining_review":len(records)-original_valid-complete},sort_keys=True))
 print("INDICATOR_PREVIEW",json.dumps(coverage,sort_keys=True))
+print("SEMANTIC_REVIEW_COMPANIES",json.dumps(review_groups,sort_keys=True))
+print("ORIGINAL_ATTRIBUTION_PERIODS",json.dumps(original_attribution,sort_keys=True))
+print("DMPL_RECOVERED_LABELS",json.dumps(label_groups,sort_keys=True))
+assert sum(review_groups.values())==complete
 assert complete>0
 print("PASS shadow TTM, original records unchanged, no publication or DB writes")
