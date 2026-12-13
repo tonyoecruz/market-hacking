@@ -91,9 +91,14 @@ def _clean_for_response(df: pd.DataFrame) -> pd.DataFrame:
 # ══════════════════════════════════════════════════════════════════════════════
 @router.get("/", response_class=HTMLResponse)
 async def acoes_page(request: Request, user: dict = Depends(get_optional_user)):
+    from modules.market_freshness import public_freshness
+    try:
+        freshness = public_freshness(db.engine, "stocks")
+    except Exception:
+        freshness = []
     return templates.TemplateResponse("pages/acoes.html", {
         "request": request, "title": "Ações", "user": user
-    })
+    , "market_freshness": freshness})
 
 
 # ══════════════════════════════════════════════════════════════════════════════
