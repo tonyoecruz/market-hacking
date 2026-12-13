@@ -57,7 +57,12 @@ def _clean_for_response(df: pd.DataFrame) -> pd.DataFrame:
 # ══════════════════════════════════════════════════════════════════════════════
 @router.get("/", response_class=HTMLResponse)
 async def etfs_page(request: Request, user: dict = Depends(get_optional_user)):
-    return templates.TemplateResponse("pages/etfs.html", {"request": request, "title": "ETFs", "user": user})
+    from modules.market_freshness import public_freshness
+    try:
+        freshness = public_freshness(db_instance.engine, "etfs")
+    except Exception:
+        freshness = []
+    return templates.TemplateResponse("pages/etfs.html", {"request": request, "title": "ETFs", "user": user, "market_freshness": freshness})
 
 
 # ══════════════════════════════════════════════════════════════════════════════

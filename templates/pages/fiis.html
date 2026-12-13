@@ -21,6 +21,16 @@
         </header>
 
         <main class="flex-1 overflow-y-auto p-6">
+            <section class="mb-4 rounded-lg border border-amber-600/50 bg-dark-800 p-3 text-sm text-gray-300" aria-label="Atualidade das cotações">
+                <p class="font-semibold text-amber-400">Atualidade dos dados de mercado</p>
+                {% for row in market_freshness %}
+                <p>{{ row.market }}: {{ row.dated }} de {{ row.total }} ativos com horário de cotação registrado.
+                    {% if row.newest %} Mais recente: <time datetime="{{ row.newest }}">{{ row.newest }}</time>. {{ row.recent }} nos últimos 60 minutos.
+                    {% else %} Horário da cotação não verificado; preços e rankings são preliminares.{% endif %}
+                </p>
+                {% else %}<p>Atualidade indisponível; não considere os preços como cotações atuais.</p>{% endfor %}
+                <p>Horário de gravação ou de consulta não comprova horário do negócio. Consulte o horário individual antes de comparar ativos.</p>
+            </section>
             <!-- Mode Banner -->
             <div
                 class="bg-dark-800 border border-gray-700 rounded-xl p-4 mb-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
