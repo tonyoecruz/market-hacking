@@ -143,7 +143,8 @@ def finish(engine,reservation,now,result=None,error=None):
         elif endpoint=="LIST":
             stmt=text("""INSERT INTO scope3_market_internal.brapi_market_cache AS old
                 (ticker,subtype,listed_price,listed_volume,fetched_at)
-                VALUES(:ticker,:subtype,:price,:volume,:n)
+                SELECT ticker,subtype,price,volume,:n FROM jsonb_to_recordset(CAST(:payload AS jsonb))
+                AS incoming(ticker text,subtype text,price numeric,volume numeric)
                 ON CONFLICT(ticker) DO UPDATE SET subtype=EXCLUDED.subtype,
                 listed_price=EXCLUDED.listed_price,listed_volume=EXCLUDED.listed_volume,
                 fetched_at=EXCLUDED.fetched_at,
@@ -152,7 +153,8 @@ def finish(engine,reservation,now,result=None,error=None):
                 quote_fetched_at=CASE WHEN old.subtype=EXCLUDED.subtype THEN old.quote_fetched_at END
                 WHERE old.fetched_at<=EXCLUDED.fetched_at""")
             for start in range(0,len(result),200):
-                c.execute(stmt,[dict(row,n=now) for row in result[start:start+200]])
+                payload=json.dumps(result[start:start+200],default=str,separators=(",",":"))
+                c.execute(stmt,{"payload":payload,"n":now})
             c.execute(text("""UPDATE scope3_market_internal.brapi_refresh_state
                 SET last_list_success=:n,list_count=:count,last_status='SUCCESS' WHERE singleton"""),
                 {"n":now,"count":len(result)})
