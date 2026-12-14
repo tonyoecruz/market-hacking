@@ -321,6 +321,10 @@ def apply_teorico_mode(
         score_col  — dict with {key, label, pct} for the primary sort column
         caveats    — list of notes about missing data / approximations
     """
+    if strategy == "estrategia_ia":
+        from routes.engines.ai_strategy import apply_ai_strategy
+        ranked, score, notes, _ = apply_ai_strategy(df_universe, "stocks", min_liq)
+        return ranked, score, notes
     model_fn = _MODELS.get(strategy)
     if not model_fn:
         logger.warning(f"[teorico] unknown strategy '{strategy}'")
