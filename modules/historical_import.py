@@ -17,6 +17,7 @@ logger=logging.getLogger(__name__)
 CUTOFFS=[date(2025+(11+i)//12,(11+i)%12+1,13) for i in range(13)]
 FII_ID="cvm_fii_20251213_20261213_v1"
 CDI_ID="bcb_cdi_20251213_20261213_v1"
+STOCK_ID="cvm_stock_20251213_20261213_v1"
 MAX_DB_BYTES=350_000_000
 MAX_ROWS=25000
 MAX_PAYLOAD=20_000_000
@@ -131,16 +132,24 @@ def memory_headroom():
     except (OSError,ValueError):pass
     return 0
 
+def make_stock_history():
+    from modules.historical_stock_import import make_stocks
+    return make_stocks()
+
 def run_enabled(engine,enabled=False,shutdown=None):
     if not enabled:return
     if engine.dialect.name!="postgresql":return
     for batch,kind,source,loader in ((CDI_ID,"cdi","BCB SGS 12, realized daily CDI",make_cdi),
-         (FII_ID,"fiis","CVM FII INF_MENSAL 2025/2026 (ODbL), exact delivery/version",make_fii)):
+         (FII_ID,"fiis","CVM FII INF_MENSAL 2025/2026 (ODbL), exact delivery/version",make_fii),
+         (STOCK_ID,"stocks","CVM DFP/ITR 2024–2026 (ODbL), point-in-time company accounting",make_stock_history)):
         if shutdown is not None and shutdown.is_set():return
         try:
             if batch_exists(engine,batch):continue
             if kind=="fiis" and memory_headroom()<170_000_000:
                 logger.warning("HISTORICAL IMPORT FII blocked by memory headroom")
+                continue
+            if kind=="stocks" and memory_headroom()<300_000_000:
+                logger.warning("HISTORICAL IMPORT stocks blocked by memory headroom")
                 continue
             rows,src=loader()
             if shutdown is not None and shutdown.is_set():return
