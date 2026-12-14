@@ -26,6 +26,22 @@ def readiness(kind:str,user=Depends(get_current_user_from_cookie)):
             "cvm_fundamentals":{"records":int(fundamentals["records"]),"dates":int(fundamentals["dates"])},
             "missing":["Snapshots com data de divulgação e universo histórico","Retorno total mensal e eventos societários verificados","Benchmark de retorno total e cobertura por ativo","Homologação do conjunto de dados e versões das estratégias"],
             "results":[]}
+        # Persisted research batches are optional until migration and import succeed.
+        # Never infer market-return readiness from accounting history or CDI.
+        try:
+            with db.engine.connect() as conn:
+                batches=conn.execute(text("""SELECT b.kind,b.batch_id,b.row_count,b.completed_at,
+                      count(r.entity) AS actual_rows,count(DISTINCT r.cutoff) AS periods,
+                      min(r.cutoff) AS first_date,max(r.cutoff) AS last_date,
+                      count(*) FILTER(WHERE r.payload->>'book_value_status'='VALID') AS validated_book_values
+                    FROM scope3_market_internal.history_research_batches b
+                    JOIN scope3_market_internal.history_research_rows r USING(batch_id)
+                    WHERE b.kind IN (:kind,'cdi') AND NOT b.publication_allowed
+                    GROUP BY b.kind,b.batch_id,b.row_count,b.completed_at ORDER BY b.completed_at DESC"""),{"kind":kind}).mappings().all()
+                result["persisted_history"]=[{k:(v.isoformat() if hasattr(v,"isoformat") else v) for k,v in row.items()}
+                     for row in batches if row["row_count"]==row["actual_rows"]]
+        except Exception:
+            result["persisted_history"]=[]
         # Dated, immutable research evidence, not production-persisted rows.
         evidence_path=Path(__file__).resolve().parents[1]/"docs/evidence/cvm_history_20261214.json"
         try:

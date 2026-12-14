@@ -142,6 +142,12 @@ def run_background_startup():
 
     logger.info("="*80)
     logger.info("✅ SCOPE3 BACKGROUND TASKS READY")
+    if _os.getenv("SCOPE3_HISTORY_IMPORT_ENABLED","").strip().lower()=="true" and not shutdown_requested.is_set():
+        try:
+            from modules.historical_import import run_enabled
+            run_enabled(db_manager.engine,enabled=True,shutdown=shutdown_requested)
+        except Exception as exc:
+            logger.warning("Historical import blocked: %s",type(exc).__name__)
     logger.info("="*80)
 
 
