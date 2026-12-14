@@ -45,11 +45,11 @@ class DatabaseTests(unittest.TestCase):
         with self.engine.begin() as c:
             c.execute(text("TRUNCATE scope3_market_internal.brapi_market_cache,scope3_market_internal.brapi_request_ledger,scope3_market_internal.brapi_refresh_state"))
             c.execute(text("INSERT INTO scope3_market_internal.brapi_refresh_state(singleton) VALUES(true)"))
-    def run_at(self,when,token="test",data=None,error=None):
+    def run_at(self,when,token="test",data=None,error=None,asset_type=None):
         def transport(e,t,k):
             if error: raise error
             return data if data is not None else LIST if e=="LIST" else quote(t,when=when)
-        return refresh(self.engine,True,token,clock=lambda:when,transport=transport)
+        return refresh(self.engine,True,token,clock=lambda:when,transport=transport,asset_type=asset_type)
     def test_cache_priority_and_serial_reservation(self):
         self.assertEqual(self.run_at(NOW)["records"],3)
         self.assertEqual(self.run_at(NOW)["status"],"SKIPPED_BUDGET_OR_CACHE")
@@ -60,6 +60,15 @@ class DatabaseTests(unittest.TestCase):
         with self.engine.connect() as c:
             self.assertEqual(c.execute(text("SELECT ticker FROM scope3_market_internal.brapi_request_ledger WHERE endpoint='QUOTE' ORDER BY id")).scalars().all(),["MXRF11","PETR4","TEST3"])
             self.assertEqual(c.execute(text("SELECT count(*) FROM scope3_market_internal.brapi_cache_health WHERE list_price_as_of IS NULL AND quote_as_of IS NOT NULL")).scalar(),3)
+    def test_on_demand_category_and_shared_cooldown(self):
+        self.assertEqual(self.run_at(NOW,asset_type="fiis")["endpoint"],"LIST")
+        self.assertEqual(self.run_at(NOW,asset_type="stocks")["status"],"SKIPPED_BUDGET_OR_CACHE")
+        self.assertEqual(self.run_at(NOW+timedelta(minutes=6),asset_type="fiis")["endpoint"],"QUOTE")
+        self.assertEqual(self.run_at(NOW+timedelta(minutes=12),asset_type="etfs")["status"],"SKIPPED_BUDGET_OR_CACHE")
+        self.assertEqual(self.run_at(NOW+timedelta(minutes=12),asset_type="stocks")["endpoint"],"QUOTE")
+        with self.engine.connect() as c:
+            self.assertEqual(c.execute(text("SELECT ticker FROM scope3_market_internal.brapi_request_ledger WHERE endpoint='QUOTE' ORDER BY id")).scalars().all(),["MXRF11","PETR4"])
+        with self.assertRaises(ValueError): reserve(self.engine,NOW,True,"unknown")
     def test_rate_limit_and_recovery(self):
         self.run_at(NOW)
         self.assertEqual(self.run_at(NOW+timedelta(hours=1),error=FetchError("HTTP_429",3600))["status"],"HTTP_429")

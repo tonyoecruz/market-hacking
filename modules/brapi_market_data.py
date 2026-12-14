@@ -92,7 +92,9 @@ def fetch(endpoint,ticker,token):
     except (ValueError,TypeError):
         raise FetchError("INVALID_RESPONSE") from None
 
-def reserve(engine,now,token_available):
+def reserve(engine,now,token_available,asset_type=None):
+    groups={None:sorted(SUBTYPES), 'stocks':['stock','unit'], 'fiis':['fii'], 'etfs':['etf']}
+    if asset_type not in groups: raise ValueError('invalid asset type')
     from sqlalchemy import text
     with engine.begin() as c:
         c.execute(text("SELECT pg_advisory_xact_lock(731029457)"))
@@ -109,10 +111,10 @@ def reserve(engine,now,token_available):
         elif token_available:
             endpoint="QUOTE"
             ticker=c.execute(text("""SELECT ticker FROM scope3_market_internal.brapi_market_cache
-                WHERE fetched_at>=:fresh AND (next_attempt IS NULL OR next_attempt<=:n)
+                WHERE subtype=ANY(:subtypes) AND fetched_at>=:fresh AND (next_attempt IS NULL OR next_attempt<=:n)
                 ORDER BY CASE WHEN ticker=ANY(:priority) THEN 0 ELSE 1 END,
                 last_attempt NULLS FIRST, listed_volume DESC NULLS LAST,ticker LIMIT 1"""),
-                {"fresh":now-timedelta(days=2),"n":now,"priority":sorted(PRIORITY)}).scalar()
+                {"fresh":now-timedelta(days=2),"n":now,"priority":sorted(PRIORITY) if asset_type is None else [],"subtypes":groups[asset_type]}).scalar()
             if not ticker: return None
             c.execute(text("""UPDATE scope3_market_internal.brapi_market_cache
                 SET last_attempt=:n,next_attempt=:next WHERE ticker=:t"""),
@@ -171,12 +173,12 @@ def finish(engine,reservation,now,result=None,error=None):
         c.execute(text("UPDATE scope3_market_internal.brapi_request_ledger SET outcome=:s WHERE id=:id"),{"s":status,"id":rid})
     return status
 
-def refresh(engine,enabled=False,token=None,clock=None,transport=fetch):
+def refresh(engine,enabled=False,token=None,clock=None,transport=fetch,asset_type=None):
     if not enabled: return {"status":"DISABLED"}
     if engine.dialect.name!="postgresql": raise ValueError("PostgreSQL required")
     clock=clock or (lambda:datetime.now(timezone.utc))
     now=clock()
-    reservation=reserve(engine,now,bool(token))
+    reservation=reserve(engine,now,bool(token),asset_type)
     if reservation is None: return {"status":"SKIPPED_BUDGET_OR_CACHE"}
     _,endpoint,ticker=reservation
     try:
