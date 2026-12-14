@@ -1,5 +1,4 @@
 """Authenticated, bounded follow-up chat for a single asset. No audio storage."""
-import asyncio
 import base64
 import binascii
 import json
@@ -72,7 +71,7 @@ def parse_payload(body):
         # Check container signatures; never pass user-chosen MIME or URL unchecked.
         valid=(mime=="audio/webm" and raw.startswith(b"\x1a\x45\xdf\xa3")) or (mime=="audio/ogg" and raw.startswith(b"OggS")) or (mime=="audio/mp4" and raw[4:8]==b"ftyp") or (mime=="audio/wav" and raw.startswith(b"RIFF") and raw[8:12]==b"WAVE")
         if not valid: raise ValueError("Invalid audio container")
-        audio={"mime_type":mime,"data":raw}
+        audio={"mime_type":"audio/m4a" if mime=="audio/mp4" else mime,"data":raw}
     if not question and not audio: raise ValueError("Question required")
     return kind,ticker,market,question,initial,turns,audio
 
