@@ -180,6 +180,10 @@ def apply_etfs_strategy(
     Returns:
         (df_ranked, score_col, caveats)
     """
+    if strategy == "estrategia_ia":
+        from routes.engines.ai_strategy import apply_ai_strategy
+        ranked, score, notes, _ = apply_ai_strategy(df_universe, "etfs", 1)
+        return ranked, score, notes
     model_fn = _MODELS.get(strategy)
     if not model_fn:
         logger.warning(f"[etfs_engine] unknown strategy '{strategy}'")
