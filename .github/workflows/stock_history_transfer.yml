@@ -1,0 +1,19 @@
+name: CVM Stock Research Transfer
+on:
+  push:
+    branches: ["ops/stock-history-transfer"]
+permissions:
+  contents: read
+jobs:
+  cvm-transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install sqlalchemy==2.0.59 requests==2.32.5 pandas==2.2.3 numpy==1.26.4
+      - run: python -m scripts.export_stock_history_transfer
