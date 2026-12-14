@@ -1,0 +1,33 @@
+name: History Import Source Probe
+on:
+  push:
+    branches: ["feature/historical-delivery"]
+permissions:
+  contents: read
+jobs:
+  source-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install sqlalchemy==2.0.59 requests==2.32.5
+      - name: Probe official sources and memory without production access
+        run: |
+          python - <<'PY'
+          import resource
+          from decimal import Decimal
+          from modules.historical_import import make_cdi,make_fii,canonical
+          rows,digest=make_cdi()
+          total=Decimal(1)
+          for row in rows:total*=1+Decimal(row["payload"]["rate_percent_per_day"])/100
+          print("CDI_SOURCE",len(rows),min(r["cutoff"] for r in rows),max(r["cutoff"] for r in rows),str((total-1)*100),digest,flush=True)
+          rows,digest=make_fii()
+          from collections import Counter
+          print("FII_IMPORT_SOURCE",len(rows),len({r["cutoff"] for r in rows}),sum(r["payload"]["book_value_status"]=="VALID" for r in rows),len(canonical(rows).encode()),digest,flush=True)
+          print("FII_IMPORT_MEMORY_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,flush=True)
+          PY
