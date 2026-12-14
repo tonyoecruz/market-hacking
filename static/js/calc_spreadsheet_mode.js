@@ -9,6 +9,7 @@
  */
 
 const SPREADSHEET_STRATEGIES = [
+    {"id":"estrategia_ia","name":"Estratégia IA — Top 10","icon":"🧠","desc":"Multifator SCOPE3: melhores combinações de fatores, score 0–100. Triagem preliminar, sem promessa de retorno.","color":"from-violet-600 to-indigo-700","borderColor":"border-violet-500","columns":["Score IA","Valor IA","Qualidade IA","Solidez IA","Crescimento IA"],"scoreKey":"ai_score","scoreLabel":"Score IA (0–100)","scorePct":false},
     {
         id: 'magic',
         name: 'Magic',
@@ -107,6 +108,11 @@ function spreadsheetMetricValue(stock, metricName) {
     };
 
     switch (metricName) {
+        case 'Score IA': return fmtNum(stock.ai_score, 1);
+        case 'Valor IA': return fmtNum(stock.ai_value, 1);
+        case 'Qualidade IA': return fmtNum(stock.ai_quality, 1);
+        case 'Solidez IA': return fmtNum(stock.ai_safety, 1);
+        case 'Crescimento IA': return fmtNum(stock.ai_growth, 1);
         case 'P/L': return fmtNum(v('pl'));
         case 'P/VP': return fmtNum(v('pvp'));
         case 'DY %': return fmtPct(v('dy'));
