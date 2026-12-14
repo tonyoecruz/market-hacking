@@ -67,7 +67,8 @@ templates = Jinja2Templates(directory="templates")
 # Include routers
 app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 app.include_router(dashboard.router, prefix="/dashboard", tags=["Dashboard"])
-from routes import market_refresh, analysis_chat
+from routes import market_refresh, analysis_chat, strategy_lab
+app.include_router(strategy_lab.router, prefix="/api/strategy-lab", tags=["Strategy Lab"])
 app.include_router(analysis_chat.router, prefix="/api/analysis", tags=["Analysis Chat"])
 app.include_router(market_refresh.router, prefix="/api/market", tags=["Market Refresh"])
 app.include_router(acoes.router, prefix="/acoes", tags=["Ações"])
