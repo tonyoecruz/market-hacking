@@ -160,6 +160,9 @@ def run_enabled(engine,enabled=False,shutdown=None):
 
     if shutdown is not None and shutdown.is_set():return
     try:
+        if memory_headroom()<150_000_000:
+            logger.warning("HISTORICAL IMPORT FIIM blocked by memory headroom")
+            return
         from modules.historical_etf_import import run_etf
         outcome,n,conflicts=run_etf(engine)
         logger.info("HISTORICAL IMPORT kind=etfs_retrospective outcome=%s rows=%s conflicts=%s",outcome,n,conflicts)
