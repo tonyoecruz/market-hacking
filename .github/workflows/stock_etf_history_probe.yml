@@ -27,3 +27,12 @@ jobs:
           print("STOCK_PERSIST_SOURCE",len(rows),len({r["cutoff"] for r in rows}),sum(r["payload"]["accounting_status"]=="VALID" for r in rows),len(canonical(rows).encode()),src,flush=True)
           print("STOCK_PERSIST_MEMORY_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,flush=True)
           PY
+      - name: Probe twelve months of FIIM accounts
+        run: |
+          python - <<'PY'
+          from modules.historical_etf_import import make_etf_observations
+          from modules.historical_import import canonical
+          import resource
+          r,n=make_etf_observations()
+          print("FIIM_SOURCE",len(r),len({x["reference_date"] for x in r}),len({x["entity"] for x in r}),n,len(canonical(r).encode()),resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,flush=True)
+          PY
