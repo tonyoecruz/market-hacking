@@ -45,7 +45,14 @@ jobs:
               rows=data.get("ranking")
               assert isinstance(rows,list),path
               print("PASS FINANCIAL API",path,"rows",len(rows),"total",data.get("total_count"))
+          for category in ("stocks","fiis","etfs"):
+              path="/api/strategy-lab/readiness/"+category
+              status,_=fetch(path)
+              assert status==401,(path,status)
+              print("PASS unauthorized strategy lab denied",category)
           print("PASS live HTTP; no data contents or credentials logged")
           PY
 
 # Repeat after confirmed Render live deploy dep-dce84gvb9u1s73capt60.
+
+# Repeat after verified PR15 deployment dep-dcg5cbgu01pc73dha6n0.
