@@ -25,6 +25,17 @@ jobs:
               status,body=fetch(path)
               assert status==want,(path,status)
               print("PASS HTTP",path,status)
+          for path in ("/acoes/","/fiis/","/etfs/"):
+              status,body=fetch(path)
+              assert status==200 and b"Atualidade dos dados de mercado" in body,path
+              print("PASS freshness banner",path)
+          for category in ("stocks","fiis","etfs"):
+              req=urllib.request.Request(base+"/api/market/refresh/"+category,method="POST",headers={"Origin":"https://scope3-app.onrender.com","User-Agent":"SCOPE3-live-check/1"})
+              try:
+                  with opener.open(req,timeout=15) as r:status=r.status
+              except urllib.error.HTTPError as e:status=e.code
+              assert status==401,(category,status)
+              print("PASS unauthorized refresh denied",category)
           def reject_constant(x):raise ValueError("nonfinite JSON number")
           for path in ["/acoes/api/data?market=BR&strategy=magic","/acoes/api/data-teorico?market=BR&strategy=graham","/fiis/api/data-estrategia?strategy=renda_constante","/etfs/api/data-estrategia"]:
               status,body=fetch(path)
