@@ -44,7 +44,7 @@ def summarize(raw,member):
             cols=reader.fieldnames or []
             delivery=next((k for k in ("DT_RECEB","Data_Entrega","Data_Recebimento","Data_Entrega_Documento") if k in cols),None)
             reference=next((k for k in ("DT_REFER","Data_Referencia","Data_Competencia","Data_Referencia_Informe") if k in cols),None)
-            entity=next((k for k in ("CNPJ_CIA","CNPJ_Fundo","CNPJ_FUNDO") if k in cols),None)
+            entity=next((k for k in ("CNPJ_CIA","CNPJ_Fundo_Classe","CNPJ_Fundo","CNPJ_FUNDO") if k in cols),None)
             ver=next((k for k in ("VERSAO","Versao") if k in cols),None)
             months=Counter();entities=set();n=valid=0
             for row in reader:
@@ -56,7 +56,12 @@ def summarize(raw,member):
                     if a<=b and v>=1 and row[entity]:
                         valid+=1;months[str(b)[:7]]+=1
                 except (ValueError,TypeError):continue
-            return {"status":"DELIVERY_METADATA_PRESENT" if valid else "DELIVERY_NOT_VERIFIED","rows":n,"entities":len(entities),
+            related={}
+            for name in names:
+                if name.split("/")[-1].startswith(("inf_mensal_fii_ativo_passivo_","inf_mensal_fii_complemento_")):
+                    with z.open(name) as fh2:
+                        related[name.split("/")[-1]]=next(csv.reader(io.TextIOWrapper(fh2,encoding="latin-1"),delimiter=";"))
+            return {"related_headers":related,"status":"DELIVERY_METADATA_PRESENT" if valid else "DELIVERY_NOT_VERIFIED","rows":n,"entities":len(entities),
                     "valid_delivery_metadata":valid,"delivery_months":dict(sorted(months.items())),
                     "columns":cols,"sha256":hashlib.sha256(raw).hexdigest()}
 
