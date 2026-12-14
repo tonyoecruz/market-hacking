@@ -192,6 +192,28 @@ def refresh(engine,enabled=False,token=None,clock=None,transport=fetch,asset_typ
     return {"status":finish(engine,reservation,fetched,result=result),"endpoint":endpoint,
             "records":len(result) if endpoint=="LIST" else 1,"publication_allowed":False}
 
+def refresh_coverage(engine, asset_type, now=None):
+    """Operational aggregates only; no price, ticker, vendor payload or credentials."""
+    groups={"stocks":["stock","unit"],"fiis":["fii"],"etfs":["etf"]}
+    if asset_type not in groups:
+        raise ValueError("invalid asset type")
+    from sqlalchemy import text
+    now=now or datetime.now(timezone.utc)
+    with engine.connect() as c:
+        coverage=c.execute(text("""SELECT count(*) AS catalog,
+            count(quote_as_of) AS dated, max(quote_as_of) AS latest_quote,
+            max(quote_fetched_at) AS latest_fetch
+            FROM scope3_market_internal.brapi_market_cache
+            WHERE subtype=ANY(:types)"""),{"types":groups[asset_type]}).mappings().one()
+        usage=c.execute(text("""SELECT count(*) FILTER(WHERE attempted_at>:day) AS calls_24h,
+            count(*) AS calls_31d FROM scope3_market_internal.brapi_request_ledger
+            WHERE attempted_at>:rolling"""),{"day":now-timedelta(days=1),"rolling":now-timedelta(days=31)}).mappings().one()
+    return {"catalog":int(coverage["catalog"]),"dated":int(coverage["dated"]),
+            "latest_quote":coverage["latest_quote"].isoformat() if coverage["latest_quote"] else None,
+            "latest_fetch":coverage["latest_fetch"].isoformat() if coverage["latest_fetch"] else None,
+            "calls_24h":int(usage["calls_24h"]),"calls_31d":int(usage["calls_31d"]),
+            "daily_cap":DAILY_LIMIT,"rolling_cap":ROLLING_LIMIT}
+
 if __name__=="__main__":
     # One documented public list request, no token, no DB writes.
     from collections import Counter

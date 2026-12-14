@@ -980,6 +980,11 @@ document.addEventListener("DOMContentLoaded", () => {
     button.parentElement.insertAdjacentElement("afterend", status);
     async function requestRefresh() {
         if (busy) return;
+        const selectedMarket = document.getElementById("market-selector")?.value;
+        if (selectedMarket === "US") {
+            status.textContent = "BRAPI cobre apenas ativos brasileiros. A consulta americana permanece em fonte separada.";
+            return;
+        }
         busy = true;
         status.textContent = "Consultando disponibilidade de atualização...";
         try {
@@ -989,6 +994,11 @@ document.addEventListener("DOMContentLoaded", () => {
             status.textContent = result.status === "SUCCESS" ? "Coleta privada concluída; preços exibidos continuam sujeitos à homologação." :
                 result.status === "SKIPPED_BUDGET_OR_CACHE" ? "Cache ou limite de chamadas preservado." :
                 result.status === "DISABLED" ? "Coleta sob demanda desativada." : "Coleta não confirmada; dados anteriores preservados.";
+            if (result.coverage) {
+                const m = result.coverage;
+                const formatDate = value => value ? new Date(value).toLocaleString("pt-BR", {timeZone:"America/Sao_Paulo"}) : "sem registro";
+                status.textContent += ` BRAPI (Brasil): ${m.dated}/${m.catalog} ativos com horário de cotação confirmado no cache privado. Última cotação desse grupo: ${formatDate(m.latest_quote)}; última coleta: ${formatDate(m.latest_fetch)}. Chamadas SCOPE3: ${m.calls_24h}/${m.daily_cap} em 24h; ${m.calls_31d}/${m.rolling_cap} em 31 dias.`;
+            }
         } catch (_) {
             status.textContent = "Atualização indisponível; dados anteriores preservados.";
         } finally { busy = false; }
