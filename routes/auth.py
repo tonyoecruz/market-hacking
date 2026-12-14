@@ -16,6 +16,8 @@ from datetime import timedelta
 from fastapi import APIRouter, Request, Form, HTTPException, Depends, Response
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
+from modules.market_login_refresh import refresh_after_login
 
 from database.queries import UserQueries
 from database.models import UserCreate, UserLogin
@@ -67,7 +69,8 @@ def create_login_response(user):
 
     response = RedirectResponse(
         url="/dashboard",
-        status_code=303
+        status_code=303,
+        background=BackgroundTask(refresh_after_login)
     )
 
     response.set_cookie(
