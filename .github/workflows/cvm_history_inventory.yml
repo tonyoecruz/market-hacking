@@ -1,0 +1,23 @@
+name: CVM Historical Source Inventory
+on:
+  push:
+    branches: ["feature/historical-data-engine"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests==2.32.5 pandas==2.2.3 numpy==1.26.4
+      - run: python scripts/audit_cvm_history_sources.py
+      - run: python -m scripts.reconstruct_fii_history
+
+      - run: python -m scripts.reconstruct_stock_history

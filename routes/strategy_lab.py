@@ -1,4 +1,6 @@
 """Read-only readiness report; no historical performance publication."""
+import json
+from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -24,6 +26,16 @@ def readiness(kind:str,user=Depends(get_current_user_from_cookie)):
             "cvm_fundamentals":{"records":int(fundamentals["records"]),"dates":int(fundamentals["dates"])},
             "missing":["Snapshots com data de divulgação e universo histórico","Retorno total mensal e eventos societários verificados","Benchmark de retorno total e cobertura por ativo","Homologação do conjunto de dados e versões das estratégias"],
             "results":[]}
+        # Dated, immutable research evidence, not production-persisted rows.
+        evidence_path=Path(__file__).resolve().parents[1]/"docs/evidence/cvm_history_20261214.json"
+        try:
+            evidence=json.loads(evidence_path.read_text(encoding="utf-8"))
+            key={"stocks":"stock_snapshots","fiis":"fii_snapshots"}.get(kind)
+            if key and evidence.get("status")=="RESEARCH_ONLY":
+                result["research_evidence"]={"run_id":evidence["run_id"],"snapshots":evidence[key],
+                  "production_persisted":False,"source":"CVM","status":"RESEARCH_ONLY"}
+        except (OSError,ValueError,KeyError,TypeError):
+            pass
         return JSONResponse(result,headers={"Cache-Control":"no-store, private"})
     except Exception:
         raise HTTPException(503,"Auditoria histórica indisponível") from None
