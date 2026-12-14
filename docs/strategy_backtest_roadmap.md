@@ -39,3 +39,10 @@ Status: planejado; não apresentar resultados reais até homologar os dados hist
 - Status: reconstrução de fundamentos em ambiente de pesquisa testada; persistência privada de histórico, universo negociável histórico, share-count por espécie, validação contábil adicional, preços, proventos, ETFs e benchmarks continuam pendentes.
 - Licenças: CVM ITR/DFP/FII ODbL; B3 portal de cotações históricas/hub restringe coleta automatizada (consultar termos específicos antes de usar arquivos). BRAPI grátis limita histórico a 3 meses. Dados B3 oferece plano pessoal para backtests, mas veda redistribuição e produto sobre sua base sem contrato empresarial. Não utilizar essas bases para disponibilização no SCOPE3 multiusuário sem autorização. Referências: https://brapi.dev/pricing ; https://dadosb3.com/termos ; https://www.b3.com.br/pt_br/dados/hub-de-dados-publicos/ .
 - A análise anual ainda bloqueada. Não atribuir percentual de acerto a nenhuma estratégia com dados incompletos.
+
+## Entrega de persistência privada
+- Candidato SQL aditivo: history_research_batches/history_research_rows, RLS, sem acesso anon/authenticated/service_role, sem alterar tabelas públicas.
+- Coleta real em CI: https://github.com/tonyoecruz/market-hacking/actions/runs/49376624160 : CVM 18.511 registros, 13 cortes, 17.832 conciliações PL/cotas/VP dentro de tolerância de 0,1% ou R$0,01; 11.180.163 bytes serializados. BCB SGS 12: 248 taxas de 15/12/2025 a 11/12/2026; CDI composto bruto 14,04211685% no intervalo. CDI é referência complementar, não IFIX/Ibovespa.
+- Importação por batch fixo e transação atômica, reprodução não sobrescreve, limites de memória/tamanho e desligado por padrão. Dados de ações e ETFs ainda não persistidos como fotografias históricas.
+- Referências: https://dados.cvm.gov.br/dataset/fii-doc-inf_mensal (ODbL); https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados ; https://dados.cvm.gov.br/dataset/fie-doc-balancete (FIIM, patrimonial, não preço negociado).
+- A comparação das estratégias ainda não tem fonte de mercado autorizada e validada. O relatório de prontidão permanece bloqueado até essa etapa.
