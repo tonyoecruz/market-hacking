@@ -4,7 +4,7 @@ from datetime import datetime,timedelta,timezone
 from decimal import Decimal
 from pathlib import Path
 from sqlalchemy import create_engine,text
-from modules.brapi_market_data import parse_list,parse_quote,refresh,reserve,finish,FetchError,retry_seconds
+from modules.brapi_market_data import parse_list,parse_quote,refresh,reserve,finish,FetchError,retry_seconds,refresh_coverage
 
 NOW=datetime(2026,12,10,12,tzinfo=timezone.utc)
 LIST={"stocks":[{"stock":"PETR4","subType":"stock","close":40,"volume":1000},
@@ -94,6 +94,17 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.run_at(NOW+timedelta(hours=14),data=quote("MXRF11",price=99,when=NOW))["status"],"STALE_OR_CONFLICT")
         with self.engine.connect() as c:
             self.assertEqual(c.execute(text("SELECT quote_price FROM scope3_market_internal.brapi_market_cache WHERE ticker='MXRF11'")).scalar(),Decimal(40))
+    def test_refresh_coverage_aggregates_without_prices(self):
+        self.run_at(NOW, asset_type="fiis")
+        self.run_at(NOW+timedelta(minutes=6), asset_type="fiis")
+        m=refresh_coverage(self.engine,"fiis",NOW+timedelta(minutes=7))
+        self.assertEqual((m["catalog"],m["dated"],m["calls_24h"],m["calls_31d"]),(1,1,2,2))
+        self.assertEqual((m["daily_cap"],m["rolling_cap"]),(25,800))
+        self.assertEqual(m["latest_quote"],(NOW+timedelta(minutes=6)).isoformat())
+        self.assertEqual(set(m),{"catalog","dated","latest_quote","latest_fetch","calls_24h","calls_31d","daily_cap","rolling_cap"})
+        self.assertEqual(refresh_coverage(self.engine,"etfs",NOW)["catalog"],0)
+        with self.assertRaises(ValueError):
+            refresh_coverage(self.engine,"unknown",NOW)
     def test_no_token_and_security(self):
         self.run_at(NOW,token="")
         self.assertEqual(self.run_at(NOW+timedelta(hours=1),token="")["status"],"SKIPPED_BUDGET_OR_CACHE")
