@@ -89,6 +89,34 @@ jobs:
               refresh_after_login()
               refresh.assert_called_once()
           assert client.post("/api/market/refresh/stocks",headers={"Origin":"https://scope3.com.br"}).status_code==401
+          from routes import analysis_chat
+          import base64
+          from types import SimpleNamespace
+          from routes.auth import get_current_user_from_cookie
+          payload={"kind":"fiis","ticker":"TEST11","market":"BR","question":"Qual o risco?","initial":"Análise inicial","history":[{"role":"user","text":"DY?"},{"role":"assistant","text":"Não validado"}]}
+          origin={"Origin":"https://scope3.com.br"}
+          assert client.post("/api/analysis/chat",json=payload,headers=origin).status_code==401
+          app.dependency_overrides[get_current_user_from_cookie]=lambda: {"id":1}
+          try:
+              assert client.post("/api/analysis/chat",json=payload,headers={"Origin":"https://evil.example"}).status_code==403
+              assert client.post("/api/analysis/chat",json=dict(payload,question="x"*2001),headers=origin).status_code==400
+              assert client.post("/api/analysis/chat",json=dict(payload,question="",mime="audio/webm",audio="bad"),headers=origin).status_code==400
+              with patch.object(analysis_chat,"reserve",return_value=True),patch.object(analysis_chat,"answer",return_value="Resposta contextual") as answer:
+                  response=client.post("/api/analysis/chat",json=payload,headers=origin)
+                  assert response.status_code==200 and response.json()["answer"]=="Resposta contextual"
+                  assert "no-store" in response.headers["Cache-Control"]
+                  assert answer.call_args.args[0][5][1]["text"]=="Não validado"
+                  audio=base64.b64encode(bytes.fromhex("1a45dfa3")+b"synthetic-fixture").decode()
+                  response=client.post("/api/analysis/chat",json=dict(payload,question="",audio=audio,mime="audio/webm"),headers=origin)
+                  assert response.status_code==200
+                  assert answer.call_args.args[0][-1]["mime_type"]=="audio/webm"
+              with patch.object(analysis_chat,"reserve",return_value=False):
+                  assert client.post("/api/analysis/chat",json=payload,headers=origin).status_code==429
+              with patch.object(analysis_chat.db,"get_fii_by_ticker",return_value={"ticker":"TEST11","market":"BR","dy":47.678}):
+                  assert analysis_chat.context_for("fiis","TEST11","BR")["dy"] is None
+          finally:
+              app.dependency_overrides.clear()
+          print("ANALYSIS CHAT: auth, origin, text, audio, history, rate limit and abnormal DY passed")
           print("FULL APP SMOKE: public health/login, market login trigger and admin containment passed")
           PY
       - name: Production readiness and collector gates

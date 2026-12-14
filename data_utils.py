@@ -345,20 +345,21 @@ def get_sniper_analysis(ticker, price, fair_value, details, graham_ok, magic_ok,
 
 def get_fii_analysis(ticker, price, pvp, dy, details, investor_style_prompt=None):
     """Análise FII com IA"""
+    dy_display = f"{dy:.1%}" if isinstance(dy,(int,float)) and np.isfinite(dy) and 0 <= dy <= 0.30 else "NÃO VALIDADO (valor fora da faixa de triagem ou ausente)"
     prompt = f"""
     ANÁLISE IMOBILIÁRIA: {ticker} ({details.get('Segmento', 'N/A')}).
-    DADOS: P/VP {pvp:.2f} | Dividend Yield {dy:.1%}.
+    DADOS: P/VP {pvp:.2f} | Dividend Yield {dy_display}. Dados armazenados ainda não homologados.
     
     Analise a qualidade do portfólio:
     - Se Tijolo: Localização, vacância, qualidade dos imóveis.
     - Se Papel: Qualidade dos CRIs, indexadores e risco de crédito (Calote?).
     - Preço: O P/VP indica desconto ou ágio?
     
-    A renda é sustentável? Cite datas de emissões ou inadimplência se houver.
+    Explique o que seria necessário verificar para avaliar sustentabilidade. Não invente a causa de um DY anômalo, eventos, vacância, datas ou inadimplência. Não afirme ter consultado relatórios não fornecidos.
     
     REGRAS DE COMPLIANCE:
     - NUNCA use a palavra "Recomendação".
-    - RODAPÉ OBRIGATÓRIO: "Fontes: Relatórios Gerencias e Informes Trimestrais."
+    - RODAPÉ: "Base: dados armazenados no SCOPE3. Relatórios oficiais não consultados nesta análise."
     - Max 6 linhas.
     """
     return get_ai_generic_analysis(prompt, investor_style_prompt)
