@@ -771,4 +771,35 @@
     }
 
 </script>
+
+{% if user %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    let busy = false;
+    const status = document.createElement("p");
+    status.className = "text-xs text-gray-400 px-6 py-1";
+    status.setAttribute("role", "status");
+    const button = document.getElementById("refresh-btn");
+    if (!button) return;
+    button.parentElement.insertAdjacentElement("afterend", status);
+    async function requestRefresh() {
+        if (busy) return;
+        busy = true;
+        status.textContent = "Consultando disponibilidade de atualização...";
+        try {
+            const res = await fetch("/api/market/refresh/fiis", {method:"POST",credentials:"same-origin",headers:{"Accept":"application/json"}});
+            if (!res.ok) throw new Error("refresh unavailable");
+            const result = await res.json();
+            status.textContent = result.status === "SUCCESS" ? "Coleta privada concluída; preços exibidos continuam sujeitos à homologação." :
+                result.status === "SKIPPED_BUDGET_OR_CACHE" ? "Cache ou limite de chamadas preservado." :
+                result.status === "DISABLED" ? "Coleta sob demanda desativada." : "Coleta não confirmada; dados anteriores preservados.";
+        } catch (_) {
+            status.textContent = "Atualização indisponível; dados anteriores preservados.";
+        } finally { busy = false; }
+    }
+    button.addEventListener("click", requestRefresh);
+    requestRefresh();
+});
+</script>
+{% endif %}
 {% endblock %}
