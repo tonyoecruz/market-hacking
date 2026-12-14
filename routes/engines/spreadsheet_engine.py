@@ -325,6 +325,10 @@ def apply_spreadsheet_mode(
 
     Returns: (df_ranked[:top_n], caveats, universe_size, audit_top10)
     """
+    if strategy == "estrategia_ia":
+        from routes.engines.ai_strategy import apply_ai_strategy
+        ranked, _, notes, eligible = apply_ai_strategy(df_universe, "stocks", min_liq)
+        return ranked, notes, eligible, None
     preset = SPREADSHEET_PRESETS.get(strategy)
     if not preset:
         logger.warning(f"[spreadsheet] unknown strategy '{strategy}'")
