@@ -220,6 +220,7 @@
                 </div>
             </div>
 
+            {% include "components/analysis_chat.html" %}
             <!-- Add to Portfolio -->
             <div id="portfolio-section" class="bg-dark-700 rounded-xl p-5 mt-4">
                 <h4 class="text-lg font-bold text-white flex items-center space-x-2 mb-3">
@@ -272,6 +273,7 @@
 <!-- JS Engine Module -->
 <script src="/static/js/calc_fiis.js"></script>
 <script src="/static/js/wallet_quick_add.js"></script>
+<script src="/static/js/analysis_chat.js?v=1"></script>
 
 <script>
     // ══════════════════════════════════════════════════════════════════════
@@ -517,7 +519,11 @@
     function fmtPct(v) { return v != null && !isNaN(v) ? (Number(v) * 100).toFixed(1) + '%' : '-'; }
 
     async function analyzeFII(ticker) {
+        ScopeAnalysisChat.clear();
+        const chatRequest = Symbol();
+        window.scopeAnalysisRequest = chatRequest;
         currentModalTicker = ticker;
+        currentAnalysisText = '';
         currentAnalysisText = '';
         document.getElementById('modal-ticker').textContent = `Análise: ${ticker}`;
         document.getElementById('modal-empresa').textContent = '';
@@ -541,6 +547,7 @@
         try {
             const res = await fetch(`/fiis/api/decode/${ticker}?investor=${encodeURIComponent(investor)}`);
             const data = await res.json();
+            if (window.scopeAnalysisRequest !== chatRequest) return;
 
             if (data.status === 'success') {
                 const fii = data.data;
@@ -554,7 +561,8 @@
                 if (investor) {
                     analysisHeader = `<p class="text-xs text-primary/80 mb-3 flex items-center gap-1"><span>🧠</span> Análise no estilo de <strong>${investor}</strong></p>`;
                 }
-                document.getElementById('modal-analysis').innerHTML = analysisHeader + `<p>${currentAnalysisText.replace(/\n/g, '<br>')}</p>`;
+                document.getElementById('modal-analysis').textContent = currentAnalysisText;
+                ScopeAnalysisChat.begin("fiis", ticker, data.data.market || "BR", currentAnalysisText);
                 if (fii.price) document.getElementById('wallet-price').value = Number(fii.price).toFixed(2);
                 await loadWallets();
             }
@@ -621,6 +629,8 @@
     }
 
     function closeModal() {
+        window.scopeAnalysisRequest = null;
+        ScopeAnalysisChat.clear();
         document.getElementById('analysis-modal').classList.add('hidden');
         document.body.style.overflow = '';
         if (currentAudio) { currentAudio.pause(); currentAudio = null; }
