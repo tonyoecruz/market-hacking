@@ -157,3 +157,11 @@ def run_enabled(engine,enabled=False,shutdown=None):
             logger.info("HISTORICAL IMPORT kind=%s outcome=%s rows=%s",kind,outcome,len(rows))
         except Exception as exc:
             logger.warning("HISTORICAL IMPORT kind=%s blocked=%s",kind,type(exc).__name__)
+
+    if shutdown is not None and shutdown.is_set():return
+    try:
+        from modules.historical_etf_import import run_etf
+        outcome,n,conflicts=run_etf(engine)
+        logger.info("HISTORICAL IMPORT kind=etfs_retrospective outcome=%s rows=%s conflicts=%s",outcome,n,conflicts)
+    except Exception as exc:
+        logger.warning("HISTORICAL IMPORT kind=etfs_retrospective blocked=%s",type(exc).__name__)
