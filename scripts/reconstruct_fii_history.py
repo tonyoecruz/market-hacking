@@ -82,6 +82,6 @@ def main():
         f,stats=parse_archive(raw,year)
         filings.extend(f)
         print("FII_HISTORY_JOIN",year,json.dumps(stats),flush=True)
-    dates=[date(2025+(11+i)//12,(11+i)%12+1,14) for i in range(13)]
+    dates=[date(2025+(11+i)//12,(11+i)%12+1,13) for i in range(13)]
     for result in audit(filings,dates):print("FII_HISTORY_SNAPSHOT",json.dumps(result),flush=True)
 if __name__=="__main__":main()
