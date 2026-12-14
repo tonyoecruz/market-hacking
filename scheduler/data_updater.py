@@ -284,7 +284,10 @@ def update_all_data():
 def _update_all_data_locked():
     results = {}
     try:
-        if os.getenv("BRAPI_MARKET_ENGINE_ENABLED","false").strip().lower()=="true":
+        if os.getenv("BRAPI_MARKET_ENGINE_ENABLED","false").strip().lower()=="true" and os.getenv("BRAPI_ON_DEMAND_ONLY","true").strip().lower()=="true":
+            results["brapi_market_internal"] = "SKIPPED: on-demand mode"
+            results["brapi_pilot"] = "SKIPPED: on-demand mode"
+        elif os.getenv("BRAPI_MARKET_ENGINE_ENABLED","false").strip().lower()=="true":
             from modules.brapi_market_data import refresh
             results['brapi_market_internal'] = refresh(
                 db.engine,enabled=True,token=os.getenv("BRAPI_TOKEN","").strip())
