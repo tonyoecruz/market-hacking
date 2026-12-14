@@ -77,7 +77,7 @@ def simulate(dates, snapshots, monthly_factors, benchmark_factors, version,
         holdings={k:v*factors[k] for k,v in holdings.items()}
         initial_growth={k:v*factors[k] for k,v in initial_growth.items()}
         nav=sum(holdings.values());benchmark_nav*=bm
-        require(math.isfinite(nav) and math.isfinite(benchmark_nav),"Nonfinite portfolio")
+        require(math.isfinite(nav) and math.isfinite(benchmark_nav) and all(math.isfinite(v) for v in initial_growth.values()),"Nonfinite portfolio")
         period_return=nav/previous-1 if previous>0 else 0.
         peak=max(peak,nav);max_dd=max(max_dd,1-nav/peak)
         monthly.append({"month":dates[i+1].isoformat(),"return_pct":100*period_return,
@@ -96,7 +96,7 @@ def simulate(dates, snapshots, monthly_factors, benchmark_factors, version,
             "total_return_pct":100*(nav-1),"benchmark_return_pct":100*(benchmark_nav-1),
             "excess_return_pp":100*(nav-benchmark_nav),"max_month_end_drawdown_pct":100*max_dd,
             "annualized_monthly_volatility_pct":volatility,"cost_pct_of_initial":100*total_cost,
-            "monthly":monthly,"model_version":version,"status":"RESEARCH_ONLY"}
+            "monthly":monthly,"model_version":version,"cost_bps":cost_bps,"equal_weights":equal,"status":"RESEARCH_ONLY"}
 
 def compare(results):
     """Rank comparable complete initial-cohort runs only; caller must use same universe/benchmark."""
@@ -104,4 +104,5 @@ def compare(results):
     periods={tuple(m["month"] for m in r["monthly"]) for r in results.values()}
     benchmarks={tuple(m["benchmark_pct"] for m in r["monthly"]) for r in results.values()}
     require(len(periods)==1 and len(benchmarks)==1,"Incomparable periods or benchmarks")
+    require(len({(r["cost_bps"],r["equal_weights"]) for r in results.values()})==1,"Incomparable cost or weighting assumptions")
     return sorted(results.items(),key=lambda x:(-x[1]["weighted_annual_hit_pct"],-x[1]["excess_return_pp"],x[1]["max_month_end_drawdown_pct"],x[0]))
