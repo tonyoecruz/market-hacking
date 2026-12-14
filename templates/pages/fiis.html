@@ -613,12 +613,13 @@
 
         // Data grid with FII-specific metrics
         const grid = document.getElementById('modal-data-grid');
-        const dy = fii.dy || 0;
+        const rawDY = fii.dy;
+        const dy = typeof rawDY === 'number' && Number.isFinite(rawDY) && rawDY >= 0 && rawDY <= 0.30 ? rawDY : null;
         const liq = fii.liquidezmediadiaria || 0;
         const items = [
             { label: 'Preço', val: price ? `R$ ${fmtNum(price)}` : '-' },
             { label: 'P/VP', val: fmtNum(pvp), color: pvp < 1 ? 'text-green-400' : pvp > 1.2 ? 'text-red-400' : 'text-white' },
-            { label: 'DY', val: fmtPct(dy), color: dy > 0.08 ? 'text-green-400' : dy > 0.05 ? 'text-yellow-400' : 'text-white' },
+            { label: 'DY', val: dy === null ? 'Não validado' : fmtPct(dy), color: dy === null ? 'text-yellow-400' : 'text-white' },
             { label: 'Liquidez', val: fmtLiq(liq), color: 'text-primary' },
         ];
         grid.innerHTML = items.map(i => `
