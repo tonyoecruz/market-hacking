@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from routes.auth import get_current_user_from_cookie
 from database.db_manager import DatabaseManager
 from modules.production_controls import flag,collectors_enabled
-from modules.brapi_market_data import refresh
+from modules.brapi_market_data import refresh, refresh_coverage
 
 router=APIRouter()
 logger=logging.getLogger(__name__)
@@ -23,7 +23,12 @@ def request_market_refresh(asset_type:str,request:Request,user=Depends(get_curre
         return {"status":"DISABLED"}
     try:
         result=refresh(db.engine,enabled=True,token=os.getenv("BRAPI_TOKEN","").strip(),asset_type=asset_type)
-        return {"status":result["status"],"publication_allowed":False}
+        response = {"status":result["status"],"publication_allowed":False}
+        try:
+            response["coverage"] = refresh_coverage(db.engine, asset_type)
+        except Exception as exc:
+            logger.warning("Market coverage unavailable: %s",type(exc).__name__)
+        return response
     except Exception as exc:
         logger.warning("On-demand market refresh failed: %s",type(exc).__name__)
         raise HTTPException(503,"Market refresh temporarily unavailable") from None
