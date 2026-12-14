@@ -1,0 +1,394 @@
+{
+  "source": "CVM open data",
+  "run_id": 49342927470,
+  "source_commit": "d59337f105ded323943f5ee8ae6ed428e0c6313e",
+  "status": "RESEARCH_ONLY",
+  "production_persisted": false,
+  "cutoff_convention": "completed calendar days (13th of month); trading entry not modeled",
+  "fii_joins": [
+    {
+      "general": 13685,
+      "exact_join": 13667,
+      "missing_or_conflicting_complement": 18,
+      "label": "2025"
+    },
+    {
+      "general": 13595,
+      "exact_join": 13595,
+      "label": "2026"
+    }
+  ],
+  "fii_snapshots": [
+    {
+      "cutoff": "2025-12-13",
+      "entities": 1250,
+      "positive_nav_quota_units": 1210,
+      "isin_format_present": 978
+    },
+    {
+      "cutoff": "2026-01-13",
+      "entities": 1293,
+      "positive_nav_quota_units": 1256,
+      "isin_format_present": 1021
+    },
+    {
+      "cutoff": "2026-02-13",
+      "entities": 1351,
+      "positive_nav_quota_units": 1308,
+      "isin_format_present": 1069
+    },
+    {
+      "cutoff": "2026-03-13",
+      "entities": 1366,
+      "positive_nav_quota_units": 1322,
+      "isin_format_present": 1077
+    },
+    {
+      "cutoff": "2026-04-13",
+      "entities": 1375,
+      "positive_nav_quota_units": 1329,
+      "isin_format_present": 1094
+    },
+    {
+      "cutoff": "2026-05-13",
+      "entities": 1394,
+      "positive_nav_quota_units": 1346,
+      "isin_format_present": 1106
+    },
+    {
+      "cutoff": "2026-06-13",
+      "entities": 1413,
+      "positive_nav_quota_units": 1363,
+      "isin_format_present": 1129
+    },
+    {
+      "cutoff": "2026-07-13",
+      "entities": 1437,
+      "positive_nav_quota_units": 1386,
+      "isin_format_present": 1161
+    },
+    {
+      "cutoff": "2026-08-13",
+      "entities": 1479,
+      "positive_nav_quota_units": 1425,
+      "isin_format_present": 1201
+    },
+    {
+      "cutoff": "2026-09-13",
+      "entities": 1496,
+      "positive_nav_quota_units": 1444,
+      "isin_format_present": 1214
+    },
+    {
+      "cutoff": "2026-10-13",
+      "entities": 1519,
+      "positive_nav_quota_units": 1467,
+      "isin_format_present": 1234
+    },
+    {
+      "cutoff": "2026-11-13",
+      "entities": 1564,
+      "positive_nav_quota_units": 1508,
+      "isin_format_present": 1276
+    },
+    {
+      "cutoff": "2026-12-13",
+      "entities": 1574,
+      "positive_nav_quota_units": 1516,
+      "isin_format_present": 1272
+    }
+  ],
+  "stock_joins": [
+    {
+      "metadata_keys": 872,
+      "accounting_versions": 467,
+      "exact_matches": 467,
+      "label": "dfp 2024"
+    },
+    {
+      "metadata_keys": 764,
+      "accounting_versions": 444,
+      "exact_matches": 444,
+      "label": "dfp 2025"
+    },
+    {
+      "metadata_keys": 9,
+      "accounting_versions": 9,
+      "exact_matches": 9,
+      "label": "dfp 2026"
+    },
+    {
+      "metadata_keys": 2267,
+      "accounting_versions": 1357,
+      "exact_matches": 1357,
+      "label": "itr 2025"
+    },
+    {
+      "metadata_keys": 2014,
+      "accounting_versions": 1259,
+      "exact_matches": 1259,
+      "label": "itr 2026"
+    }
+  ],
+  "stock_snapshots": [
+    {
+      "cutoff": "2025-12-13",
+      "companies": 462,
+      "missing_version_bodies": 974,
+      "blocked_latest": 252,
+      "balance_valid": 462,
+      "net_income_valid": 273,
+      "valid_parent_profit_and_equity": 273
+    },
+    {
+      "cutoff": "2026-01-13",
+      "companies": 465,
+      "missing_version_bodies": 978,
+      "blocked_latest": 251,
+      "balance_valid": 465,
+      "net_income_valid": 275,
+      "valid_parent_profit_and_equity": 275
+    },
+    {
+      "cutoff": "2026-02-13",
+      "companies": 458,
+      "missing_version_bodies": 999,
+      "blocked_latest": 258,
+      "balance_valid": 458,
+      "net_income_valid": 273,
+      "valid_parent_profit_and_equity": 273
+    },
+    {
+      "cutoff": "2026-03-13",
+      "companies": 454,
+      "missing_version_bodies": 1087,
+      "blocked_latest": 263,
+      "balance_valid": 454,
+      "net_income_valid": 281,
+      "valid_parent_profit_and_equity": 281
+    },
+    {
+      "cutoff": "2026-04-13",
+      "companies": 465,
+      "missing_version_bodies": 1196,
+      "blocked_latest": 256,
+      "balance_valid": 465,
+      "net_income_valid": 320,
+      "valid_parent_profit_and_equity": 320
+    },
+    {
+      "cutoff": "2026-05-13",
+      "companies": 467,
+      "missing_version_bodies": 1319,
+      "blocked_latest": 254,
+      "balance_valid": 467,
+      "net_income_valid": 301,
+      "valid_parent_profit_and_equity": 301
+    },
+    {
+      "cutoff": "2026-06-13",
+      "companies": 469,
+      "missing_version_bodies": 1425,
+      "blocked_latest": 252,
+      "balance_valid": 469,
+      "net_income_valid": 287,
+      "valid_parent_profit_and_equity": 287
+    },
+    {
+      "cutoff": "2026-07-13",
+      "companies": 470,
+      "missing_version_bodies": 1425,
+      "blocked_latest": 252,
+      "balance_valid": 470,
+      "net_income_valid": 290,
+      "valid_parent_profit_and_equity": 290
+    },
+    {
+      "cutoff": "2026-08-13",
+      "companies": 460,
+      "missing_version_bodies": 1603,
+      "blocked_latest": 264,
+      "balance_valid": 459,
+      "net_income_valid": 277,
+      "valid_parent_profit_and_equity": 276
+    },
+    {
+      "cutoff": "2026-09-13",
+      "companies": 473,
+      "missing_version_bodies": 1641,
+      "blocked_latest": 252,
+      "balance_valid": 472,
+      "net_income_valid": 280,
+      "valid_parent_profit_and_equity": 279
+    },
+    {
+      "cutoff": "2026-10-13",
+      "companies": 473,
+      "missing_version_bodies": 1642,
+      "blocked_latest": 252,
+      "balance_valid": 473,
+      "net_income_valid": 281,
+      "valid_parent_profit_and_equity": 281
+    },
+    {
+      "cutoff": "2026-11-13",
+      "companies": 469,
+      "missing_version_bodies": 1846,
+      "blocked_latest": 256,
+      "balance_valid": 469,
+      "net_income_valid": 276,
+      "valid_parent_profit_and_equity": 276
+    },
+    {
+      "cutoff": "2026-12-13",
+      "companies": 475,
+      "missing_version_bodies": 1860,
+      "blocked_latest": 251,
+      "balance_valid": 475,
+      "net_income_valid": 280,
+      "valid_parent_profit_and_equity": 280
+    }
+  ],
+  "archives": [
+    {
+      "status": "DELIVERY_METADATA_PRESENT",
+      "rows": 13685,
+      "entities": 1348,
+      "valid_delivery_metadata": 13685,
+      "delivery_months": {
+        "2025-02": 991,
+        "2025-03": 1065,
+        "2025-04": 1090,
+        "2025-05": 1135,
+        "2025-06": 1145,
+        "2025-07": 1084,
+        "2025-08": 1172,
+        "2025-09": 1161,
+        "2025-10": 1192,
+        "2025-11": 1152,
+        "2025-12": 1166,
+        "2026-01": 1134,
+        "2026-02": 58,
+        "2026-03": 24,
+        "2026-04": 36,
+        "2026-05": 23,
+        "2026-06": 6,
+        "2026-07": 15,
+        "2026-08": 15,
+        "2026-09": 2,
+        "2026-10": 5,
+        "2026-11": 5,
+        "2026-12": 9
+      },
+      "sha256": "59b80859509d88bccaf1e73f9eba9ed56c9fb4462f3ca45df657385e31aa9d2c",
+      "label": "fii 2025"
+    },
+    {
+      "status": "DELIVERY_METADATA_PRESENT",
+      "rows": 13595,
+      "entities": 1456,
+      "valid_delivery_metadata": 13595,
+      "delivery_months": {
+        "2026-02": 1135,
+        "2026-03": 1223,
+        "2026-04": 1243,
+        "2026-05": 1273,
+        "2026-06": 1304,
+        "2026-07": 1318,
+        "2026-08": 1363,
+        "2026-09": 1372,
+        "2026-10": 1426,
+        "2026-11": 1447,
+        "2026-12": 491
+      },
+      "sha256": "fce1549a66b455502de3ef371170c870e4fdf5429b393505bdc2810a9c1fe6e2",
+      "label": "fii 2026"
+    },
+    {
+      "status": "DELIVERY_METADATA_PRESENT",
+      "rows": 2267,
+      "entities": 709,
+      "valid_delivery_metadata": 2267,
+      "delivery_months": {
+        "2025-04": 34,
+        "2025-05": 676,
+        "2025-06": 31,
+        "2025-07": 66,
+        "2025-08": 658,
+        "2025-09": 18,
+        "2025-10": 76,
+        "2025-11": 645,
+        "2025-12": 22,
+        "2026-01": 3,
+        "2026-02": 11,
+        "2026-03": 7,
+        "2026-04": 4,
+        "2026-05": 2,
+        "2026-06": 2,
+        "2026-07": 2,
+        "2026-08": 5,
+        "2026-10": 2,
+        "2026-11": 3
+      },
+      "sha256": "db14f7ec714d270d07164fe93ce779475bf8cb0331fa17db2fd657b181c7b9b8",
+      "label": "itr 2025"
+    },
+    {
+      "status": "DELIVERY_METADATA_PRESENT",
+      "rows": 2014,
+      "entities": 654,
+      "valid_delivery_metadata": 2014,
+      "delivery_months": {
+        "2026-04": 28,
+        "2026-05": 621,
+        "2026-06": 7,
+        "2026-07": 58,
+        "2026-08": 619,
+        "2026-09": 4,
+        "2026-10": 48,
+        "2026-11": 621,
+        "2026-12": 8
+      },
+      "sha256": "350836c0a73b03f1fc090eb7c49eb9920929114ee59d1ad3da5e851135f2bd79",
+      "label": "itr 2026"
+    },
+    {
+      "status": "DELIVERY_METADATA_PRESENT",
+      "rows": 765,
+      "entities": 674,
+      "valid_delivery_metadata": 765,
+      "delivery_months": {
+        "2025-05": 4,
+        "2025-06": 3,
+        "2025-09": 2,
+        "2025-12": 1,
+        "2026-01": 15,
+        "2026-02": 119,
+        "2026-03": 525,
+        "2026-04": 55,
+        "2026-05": 11,
+        "2026-06": 14,
+        "2026-07": 3,
+        "2026-08": 3,
+        "2026-09": 4,
+        "2026-10": 4,
+        "2026-11": 2
+      },
+      "sha256": "703b4677eef09a6d8c75733d4552cbfc4ad2ed88c8d0c2324174be16255db735",
+      "label": "dfp 2025"
+    },
+    {
+      "status": "DELIVERY_METADATA_PRESENT",
+      "rows": 9,
+      "entities": 9,
+      "valid_delivery_metadata": 9,
+      "delivery_months": {
+        "2026-05": 3,
+        "2026-06": 4,
+        "2026-09": 2
+      },
+      "sha256": "f73e5e9df8e5f34685d4195899b64aa54c0dbdebb51f05b2a7c1ccae5df0a619",
+      "label": "dfp 2026"
+    }
+  ]
+}
