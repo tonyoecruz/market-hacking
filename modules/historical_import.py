@@ -6,7 +6,7 @@ batch, never changes published prices/rankings. No provider credentials.
 import hashlib,json,logging
 from datetime import date,datetime
 from decimal import Decimal,InvalidOperation
-from collections import defaultdict
+from pathlib import Path
 import requests
 from sqlalchemy import text
 from routes.engines.historical_data import snapshot
@@ -93,8 +93,7 @@ def batch_exists(engine,batch_id):
 def persist(engine,batch_id,kind,source,rows,src):
     if not 0<len(rows)<=MAX_ROWS:raise ValueError("History row limit")
     if len({(r["cutoff"],r["entity"]) for r in rows})!=len(rows):raise ValueError("Duplicate history identity")
-    encoded=canonical(rows)
-    if len(encoded.encode())>MAX_PAYLOAD:raise ValueError("History byte limit")
+    if sum(len(canonical(rows[i:i+500]).encode()) for i in range(0,len(rows),500))>MAX_PAYLOAD:raise ValueError("History byte limit")
     with engine.begin() as c:
         c.execute(text("SET LOCAL lock_timeout='5s'"))
         c.execute(text("SET LOCAL statement_timeout='30s'"))
@@ -118,6 +117,20 @@ def persist(engine,batch_id,kind,source,rows,src):
         if actual!=len(rows):raise ValueError("Incomplete persisted batch")
     return "SUCCESS"
 
+def memory_headroom():
+    """Fail closed for the heavier FII import if container capacity is unknown."""
+    try:
+        limit=Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        used=int(Path("/sys/fs/cgroup/memory.current").read_text())
+        if limit!="max":return int(limit)-used
+    except (OSError,ValueError):pass
+    try:
+        limit=int(Path("/sys/fs/cgroup/memory/memory.limit_in_bytes").read_text())
+        used=int(Path("/sys/fs/cgroup/memory/memory.usage_in_bytes").read_text())
+        if limit<10**12:return limit-used
+    except (OSError,ValueError):pass
+    return 0
+
 def run_enabled(engine,enabled=False,shutdown=None):
     if not enabled:return
     if engine.dialect.name!="postgresql":return
@@ -126,6 +139,9 @@ def run_enabled(engine,enabled=False,shutdown=None):
         if shutdown is not None and shutdown.is_set():return
         try:
             if batch_exists(engine,batch):continue
+            if kind=="fiis" and memory_headroom()<170_000_000:
+                logger.warning("HISTORICAL IMPORT FII blocked by memory headroom")
+                continue
             rows,src=loader()
             if shutdown is not None and shutdown.is_set():return
             outcome=persist(engine,batch,kind,source,rows,src)
