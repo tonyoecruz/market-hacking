@@ -1,0 +1,15 @@
+{% if user %}
+<section id="analysis-chat" hidden class="bg-dark-700 rounded-xl p-4 mt-4 space-y-3">
+    <h4 class="text-white font-bold">💬 Conversar com a IA</h4>
+    <p class="text-xs text-gray-400">Faça perguntas sobre a análise acima. Texto e áudio são enviados ao provedor Gemini para resposta; a conversa não é salva pelo SCOPE3. Não envie dados pessoais ou financeiros privados.</p>
+    <div id="analysis-chat-log" role="log" aria-live="polite" class="space-y-2 max-h-72 overflow-y-auto"></div>
+    <textarea id="analysis-chat-input" rows="2" maxlength="2000" placeholder="Ex.: Esse DY é recorrente? Quais são os riscos?" class="w-full rounded-lg bg-dark-900 text-white p-3 border border-gray-600"></textarea>
+    <audio id="analysis-chat-audio" controls hidden class="w-full"></audio>
+    <div class="flex gap-2 items-center">
+        <button id="analysis-chat-mic" type="button" aria-label="Gravar ou parar mensagem de voz" title="Gravar mensagem de voz" class="rounded-lg bg-dark-900 text-primary px-4 py-2">🎙</button>
+        <button id="analysis-chat-discard" hidden type="button" class="text-gray-300 text-sm">Descartar áudio</button>
+        <button id="analysis-chat-send" type="button" class="ml-auto rounded-lg bg-green-600 text-white px-4 py-2">Enviar</button>
+    </div>
+    <p id="analysis-chat-status" role="status" class="text-xs text-gray-400"></p>
+</section>
+{% endif %}
