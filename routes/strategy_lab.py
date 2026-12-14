@@ -42,6 +42,16 @@ def readiness(kind:str,user=Depends(get_current_user_from_cookie)):
                      for row in batches if row["row_count"]==row["actual_rows"]]
         except Exception:
             result["persisted_history"]=[]
+        if kind=="etfs":
+            try:
+                with db.engine.connect() as conn:
+                    row=conn.execute(text("""SELECT count(*) AS records,
+                       count(DISTINCT reference_date) AS periods,count(DISTINCT entity) AS entities,
+                       min(reference_date) AS first_date,max(reference_date) AS last_date
+                       FROM scope3_market_internal.history_etf_observations WHERE NOT publication_allowed""")).mappings().one()
+                result["etf_retrospective"]={k:(v.isoformat() if hasattr(v,"isoformat") else v) for k,v in row.items()}
+            except Exception:
+                result["etf_retrospective"]=None
         # Dated, immutable research evidence, not production-persisted rows.
         evidence_path=Path(__file__).resolve().parents[1]/"docs/evidence/cvm_history_20261214.json"
         try:
