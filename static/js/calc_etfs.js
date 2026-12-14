@@ -6,6 +6,7 @@
  */
 
 const ETF_STRATEGIES = [
+    {"id":"estrategia_ia","name":"Estratégia IA — Top 10","icon":"🧠","desc":"Multifator SCOPE3: melhores combinações de fatores, score 0–100. Triagem preliminar, sem promessa de retorno.","color":"from-violet-600 to-indigo-700","borderColor":"border-violet-500","columns":["Score IA","Custo IA","Risco/Retorno IA","Momentum IA"],"scoreKey":"ai_score","scoreLabel":"Score IA (0–100)","scorePct":false},
     {
         id: 'boglehead',
         name: 'Boglehead',
@@ -60,6 +61,10 @@ function etfMetricValue(item, metricName) {
     const fmtMoney = (n) => n == null ? '-' : `R$ ${fmtNum(n)}`;
 
     switch (metricName) {
+        case 'Score IA': return fmtNum(item.ai_score, 1);
+        case 'Custo IA': return fmtNum(item.ai_cost, 1);
+        case 'Risco/Retorno IA': return fmtNum(item.ai_risk_return, 1);
+        case 'Momentum IA': return fmtNum(item.ai_momentum, 1);
         case 'Taxa Admin': return item.taxa_admin != null ? fmtNum(item.taxa_admin) + '%' : '-';
         case 'Preço': return fmtMoney(item.price);
         case 'Liquidez': return fmtLiq(item.liquidezmediadiaria);
