@@ -17,7 +17,7 @@ BASE="https://dados.cvm.gov.br/dados/"
 MAX_DOWNLOAD=80*1024*1024
 MAX_MEMBER=40*1024*1024
 SOURCES={
- "fii":("FII/DOC/INF_MENSAL/DADOS/inf_mensal_fii_{year}.zip","inf_mensal_fii_{year}.csv"),
+ "fii":("FII/DOC/INF_MENSAL/DADOS/inf_mensal_fii_{year}.zip","inf_mensal_fii_geral_{year}.csv"),
  "itr":("CIA_ABERTA/DOC/ITR/DADOS/itr_cia_aberta_{year}.zip","itr_cia_aberta_{year}.csv"),
  "dfp":("CIA_ABERTA/DOC/DFP/DADOS/dfp_cia_aberta_{year}.zip","dfp_cia_aberta_{year}.csv"),
 }
@@ -42,8 +42,8 @@ def summarize(raw,member):
         with z.open(info) as fh:
             reader=csv.DictReader(io.TextIOWrapper(fh,encoding="latin-1"),delimiter=";")
             cols=reader.fieldnames or []
-            delivery=next((k for k in ("DT_RECEB","Data_Entrega","Data_Recebimento") if k in cols),None)
-            reference=next((k for k in ("DT_REFER","Data_Referencia","Data_Competencia") if k in cols),None)
+            delivery=next((k for k in ("DT_RECEB","Data_Entrega","Data_Recebimento","Data_Entrega_Documento") if k in cols),None)
+            reference=next((k for k in ("DT_REFER","Data_Referencia","Data_Competencia","Data_Referencia_Informe") if k in cols),None)
             entity=next((k for k in ("CNPJ_CIA","CNPJ_Fundo","CNPJ_FUNDO") if k in cols),None)
             ver=next((k for k in ("VERSAO","Versao") if k in cols),None)
             months=Counter();entities=set();n=valid=0
