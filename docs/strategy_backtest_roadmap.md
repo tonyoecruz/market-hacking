@@ -23,3 +23,9 @@ Status: planejado; não apresentar resultados reais até homologar os dados hist
 5. Integrar botão e painel de comparação nas três páginas; controle de acesso, cache e limites de execução.
 6. Validar cada série real, benchmarks e cálculos independentes; publicar apenas resultados completos. Testar 12 meses e janelas adicionais.
 7. Avaliar Estratégia IA v1 contra métodos clássicos e otimizar somente com amostras separadas. Não presumir superioridade.
+
+## Auditoria e implementação 2026-12-14
+- Produção: 1.409 registros B3 de 2026-12-08; 524 vínculos de identidade nessa mesma data. 446 fundamentos de ações e 1.448 de FIIs; 16 datas de referência no total (2025-12-31 a 2026-11-01). Nenhum payload com as chaves published_at, DT_RECEB ou data_entrega; a referência contábil não comprova divulgação.
+- B3 COTAHIST: preços históricos brutos, não retorno total. Fonte oficial: https://www.b3.com.br/pt_br/market-data-e-indices/servicos-de-dados/market-data/historico/mercado-a-vista/cotacoes-historicas/ . Confirmar direitos de coleta e uso antes de expansão automatizada.
+- Implementado em branch: simulador offline para treze snapshots/12 intervalos consecutivos, pesos ordinais e iguais, rebalanceamento, custo proporcional, retorno composto, acerto, permanência, drawdown de fechamento mensal e volatilidade. Não calcula ajustes corporativos; requer fatores de retorno total verificados. Ainda falta construção point-in-time, identidade histórica, benchmarks, custos reais, homologação e comparação de todas as estratégias.
+- Botão inicial de auditoria em três páginas: consulta de cobertura autenticada, sem publicação de séries nem rankings fictícios. Não é ainda o botão de execução do backtest completo.
