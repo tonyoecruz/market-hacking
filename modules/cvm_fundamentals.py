@@ -82,10 +82,11 @@ def _select_file(archive, marker):
     return members[0]
 
 
-def load_financial_statements(source, year):
+def load_financial_statements(source, year, *, all_versions=False, supplied_archive=None):
+    from contextlib import nullcontext
     documents = {}
     latest = {}
-    with open_archive(source, year) as archive:
+    with (open_archive(source, year) if supplied_archive is None else nullcontext(supplied_archive)) as archive:
         for statement in ('BPA', 'BPP', 'DRE'):
             for row in read_csv_rows(archive, _select_file(archive, f'_{statement.lower()}_con_')):
                 cnpj = normalize_cnpj(row.get('CNPJ_CIA'))
@@ -120,6 +121,14 @@ def load_financial_statements(source, year):
                     doc['conflicts'].add(rk)
                 else:
                     doc['rows'][rk] = entry
+    if all_versions:
+        for (cnpj, reference), version in latest.items():
+            documents.setdefault((cnpj, reference, version), {'name':None,'rows':{},'conflicts':set()})
+        for (cnpj, reference, version), doc in documents.items():
+            for rk in doc['conflicts']:
+                doc['rows'][rk] = (doc['rows'][rk][0], None)
+            doc.update(source=source,version=version)
+        return documents
     result = {}
     for (cnpj, reference), version in latest.items():
         doc = documents.get((cnpj, reference, version), {'name': None, 'rows': {}, 'conflicts': set()})
