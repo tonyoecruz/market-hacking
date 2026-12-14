@@ -21,6 +21,15 @@
         </header>
 
         <main class="flex-1 overflow-y-auto p-6">
+{% if user %}
+<section class="rounded-xl border border-gray-600 p-4 mb-4">
+  <button type="button" id="strategy-lab-btn" class="rounded-lg px-4 py-2 bg-primary/20 text-primary font-semibold" data-kind="stocks">📊 Analisar estratégias — 12 meses</button>
+  <p class="text-xs text-gray-400 mt-2">Laboratório Brasil: auditoria de cobertura histórica. Resultados somente após homologação.</p>
+  <div id="strategy-lab-result" role="status" class="text-sm text-gray-300 whitespace-pre-wrap mt-2"></div>
+</section>
+<script src="/static/js/strategy_lab.js?v=1" defer></script>
+{% endif %}
+
             <section class="mb-4 rounded-lg border border-amber-600/50 bg-dark-800 p-3 text-sm text-gray-300" aria-label="Atualidade das cotações">
                 <p class="font-semibold text-amber-400">Atualidade dos dados de mercado</p>
                 {% for row in market_freshness %}
