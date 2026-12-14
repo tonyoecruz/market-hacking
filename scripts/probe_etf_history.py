@@ -15,4 +15,11 @@ def main():
                 for r in reader:
                     counts[r.get(type_col,"UNKNOWN")]+=1
                 print("ETF_SOURCE",json.dumps({"member":n,"columns":cols,"types":dict(counts)}),flush=True)
+    raw=download(BASE+"FI/DOC/ENTREGA/DADOS/fi_entrega_documento_202512.zip")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        for n in z.namelist():
+            if not n.lower().endswith(".csv"):continue
+            with z.open(n) as fh:
+                reader=csv.reader(io.TextIOWrapper(fh,encoding="latin-1"),delimiter=";")
+                print("ETF_DELIVERY_SCHEMA",json.dumps({"member":n,"columns":next(reader),"uncompressed_bytes":z.getinfo(n).file_size}),flush=True)
 if __name__=="__main__":main()
