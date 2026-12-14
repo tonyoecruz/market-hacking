@@ -6,6 +6,7 @@
  */
 
 const FII_STRATEGIES = [
+    {"id":"estrategia_ia","name":"Estratégia IA — Top 10","icon":"🧠","desc":"Multifator SCOPE3: melhores combinações de fatores, score 0–100. Triagem preliminar, sem promessa de retorno.","color":"from-violet-600 to-indigo-700","borderColor":"border-violet-500","columns":["Score IA","Valor IA","Renda IA","Liquidez IA"],"scoreKey":"ai_score","scoreLabel":"Score IA (0–100)","scorePct":false},
     {
         id: 'renda_constante',
         name: 'Renda Constante',
@@ -75,6 +76,10 @@ function fiiMetricValue(item, metricName) {
     const fmtMoney = (n) => n == null ? '-' : `R$ ${fmtNum(n)}`;
 
     switch (metricName) {
+        case 'Score IA': return fmtNum(item.ai_score, 1);
+        case 'Valor IA': return fmtNum(item.ai_value, 1);
+        case 'Renda IA': return fmtNum(item.ai_income, 1);
+        case 'Liquidez IA': return fmtNum(item.ai_liquidity, 1);
         case 'DY 12m': return item._dy_display != null ? fmtNum(item._dy_display) + '%' : fmtPct(item.dy);
         case 'P/VP': return fmtNum(item.pvp);
         case 'Preço': return fmtMoney(item.price);
