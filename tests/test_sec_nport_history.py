@@ -24,7 +24,9 @@ class NportTests(unittest.TestCase):
         self.assertIsNone(row["class_id"])
         self.assertEqual(row["return_id"],"1")
     def test_invalid_identity(self):
-        with self.assertRaises(ValueError): list(parse(archive(cls="SPY")))
+        diagnostics={}
+        self.assertEqual(list(parse(archive(cls="SPY"),diagnostics)),[])
+        self.assertEqual(diagnostics,{"invalid_class_returns":1})
     def test_future_report(self):
         with self.assertRaises(ValueError): list(parse(archive(filing="2025-01-01")))
     def test_invalid_return(self):
