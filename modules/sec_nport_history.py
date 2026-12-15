@@ -1,0 +1,96 @@
+"""SEC N-PORT research ingestion; no production activation or ticker inference."""
+import csv
+import hashlib
+import io
+import re
+import zipfile
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from urllib.request import Request, urlopen
+
+MAX_ZIP = 128 * 1024 * 1024
+MAX_MEMBER = 256 * 1024 * 1024
+MAX_ROWS = 200000
+BASE = "https://www.sec.gov/files/dera/data/form-n-port-data-sets/"
+
+def download(year, quarter, user_agent):
+    if type(year) is not int or not 2019 <= year <= 2100 or quarter not in (1,2,3,4):
+        raise ValueError("Invalid quarter")
+    if not isinstance(user_agent,str) or "@" not in user_agent or "\n" in user_agent:
+        raise ValueError("SEC requires identifiable contact")
+    url = BASE + f"{year}q{quarter}_nport.zip"
+    with urlopen(Request(url,headers={"User-Agent":user_agent}),timeout=60) as response:
+        if response.geturl() != url:
+            raise ValueError("Unexpected redirect")
+        raw = response.read(MAX_ZIP+1)
+    if len(raw)>MAX_ZIP:
+        raise ValueError("Archive exceeds limit")
+    return raw
+
+def records(z, filename, required):
+    matches=[i for i in z.infolist() if i.filename.lower()==filename.lower()]
+    if len(matches)!=1 or matches[0].file_size>MAX_MEMBER:
+        raise ValueError("Missing, duplicate or oversize TSV: "+filename)
+    with z.open(matches[0]) as stream:
+        reader=csv.DictReader(io.TextIOWrapper(stream,encoding="utf-8-sig"),delimiter="\t")
+        if not set(required).issubset(reader.fieldnames or []):
+            raise ValueError("Unexpected SEC schema: "+filename)
+        for i,row in enumerate(reader):
+            if i>=MAX_ROWS:
+                raise ValueError("Row limit exceeded")
+            if None in row:
+                raise ValueError("Malformed TSV")
+            yield row
+
+def parse_date(value):
+    for fmt in ("%Y-%m-%d","%d-%b-%Y"):
+        try:
+            return datetime.strptime(value,fmt).date()
+        except ValueError:
+            pass
+    raise ValueError("Invalid SEC date")
+
+def parse(raw):
+    if len(raw)>MAX_ZIP:
+        raise ValueError("Archive exceeds limit")
+    digest=hashlib.sha256(raw).hexdigest()
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        submissions={}
+        for r in records(z,"SUBMISSION.tsv",("ACCESSION_NUMBER","FILING_DATE","REPORT_DATE")):
+            key=r["ACCESSION_NUMBER"]
+            if not key or key in submissions:
+                raise ValueError("Ambiguous accession")
+            filing,report=map(parse_date,(r["FILING_DATE"],r["REPORT_DATE"]))
+            if filing<report:
+                raise ValueError("Filing before report")
+            submissions[key]=(filing,report)
+        series={}
+        for r in records(z,"FUND_REPORTED_INFO.tsv",("ACCESSION_NUMBER","SERIES_ID")):
+            key=r["ACCESSION_NUMBER"]
+            if key in series or not re.fullmatch(r"S\d+",r["SERIES_ID"] or ""):
+                raise ValueError("Ambiguous series")
+            series[key]=r["SERIES_ID"]
+        fields=tuple(f"MONTHLY_TOTAL_RETURN{i}" for i in (1,2,3))
+        seen=set()
+        for r in records(z,"MONTHLY_TOTAL_RETURN.tsv",("ACCESSION_NUMBER","CLASS_ID",*fields)):
+            acc,cls=r["ACCESSION_NUMBER"],r["CLASS_ID"]
+            if acc not in submissions or acc not in series or not re.fullmatch(r"C\d+",cls or ""):
+                raise ValueError("Unresolved class identity")
+            key=(acc,cls)
+            if key in seen:
+                raise ValueError("Duplicate return class")
+            seen.add(key)
+            values=[]
+            for field in fields:
+                try:
+                    v=Decimal(r[field])
+                except (InvalidOperation,TypeError):
+                    v=None
+                if v is not None and (not v.is_finite() or v< -100):
+                    raise ValueError("Invalid reported percent return")
+                values.append(str(v) if v is not None else None)
+            filing,report=submissions[acc]
+            yield dict(accession=acc,series_id=series[acc],class_id=cls,
+                       filing_date=filing.isoformat(),report_date=report.isoformat(),
+                       returns_percent=values,source_digest=digest,
+                       publication_allowed=False)
