@@ -1,0 +1,49 @@
+name: SEC research transfer
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sec_nport_transfer.yml'
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Export validated research rows without database credentials
+        run: |
+          python - <<'PY'
+          import os,json,hashlib
+          from modules.sec_nport_history import download,parse
+          diagnostics={}
+          count=0
+          with download(2025,4,os.environ["SEC_USER_AGENT"]) as archive:
+              with open("sec_rows.jsonl","wb") as out:
+                  for row in parse(archive,diagnostics):
+                      out.write((json.dumps(row,sort_keys=True,allow_nan=False)+"\n").encode())
+                      count+=1
+          if not count or os.path.getsize("sec_rows.jsonl")>32*1024*1024:
+              raise SystemExit("Unexpected transfer size")
+          with open("sec_rows.jsonl","rb") as f:
+              digest=hashlib.file_digest(f,"sha256").hexdigest()
+          with open("sec_manifest.json","w") as out:
+              json.dump(dict(count=count,sha256=digest,excluded=diagnostics,publication_allowed=False),out)
+          print(count,digest,diagnostics)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sec-research-2025q4
+          path: |
+            sec_rows.jsonl
+            sec_manifest.json
+          retention-days: 1
+          if-no-files-found: error
