@@ -7,19 +7,19 @@ MAX_DB_BYTES = 350 * 1024 * 1024
 BATCH = 250
 SQL = text("""
 INSERT INTO scope3_market_internal.sec_nport_history
-(accession,series_id,class_id,filing_date,report_date,returns_percent,source_digest)
-SELECT accession,series_id,class_id,filing_date,report_date,returns_percent,source_digest
+(accession,return_id,series_id,class_id,filing_date,report_date,returns_percent,source_digest)
+SELECT accession,return_id,series_id,class_id,filing_date,report_date,returns_percent,source_digest
 FROM jsonb_to_recordset(CAST(:rows AS jsonb))
-AS r(accession text,series_id text,class_id text,filing_date date,report_date date,
+AS r(accession text,return_id text,series_id text,class_id text,filing_date date,report_date date,
 returns_percent jsonb,source_digest text)
-ON CONFLICT (accession,class_id) DO NOTHING
+ON CONFLICT (accession,return_id) DO NOTHING
 """)
 VERIFY = text("""
 SELECT count(*) FROM jsonb_to_recordset(CAST(:rows AS jsonb))
-AS r(accession text,series_id text,class_id text,filing_date date,report_date date,
+AS r(accession text,return_id text,series_id text,class_id text,filing_date date,report_date date,
 returns_percent jsonb,source_digest text)
-JOIN scope3_market_internal.sec_nport_history h USING (accession,class_id)
-WHERE h.series_id=r.series_id AND h.filing_date=r.filing_date
+JOIN scope3_market_internal.sec_nport_history h USING (accession,return_id)
+WHERE h.class_id IS NOT DISTINCT FROM r.class_id AND h.series_id=r.series_id AND h.filing_date=r.filing_date
 AND h.report_date=r.report_date AND h.returns_percent=r.returns_percent
 AND NOT h.publication_allowed
 """)
