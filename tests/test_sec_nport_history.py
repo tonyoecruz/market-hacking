@@ -8,7 +8,7 @@ def archive(returns="1.2\t-2\t3", cls="C123", filing="2025-05-30"):
     with zipfile.ZipFile(buf,"w") as z:
         z.writestr("SUBMISSION.tsv","ACCESSION_NUMBER\tFILING_DATE\tREPORT_DATE\nA\t"+filing+"\t2025-03-31\n")
         z.writestr("FUND_REPORTED_INFO.tsv","ACCESSION_NUMBER\tSERIES_ID\nA\tS123\n")
-        z.writestr("MONTHLY_TOTAL_RETURN.tsv","ACCESSION_NUMBER\tCLASS_ID\tMONTHLY_TOTAL_RETURN1\tMONTHLY_TOTAL_RETURN2\tMONTHLY_TOTAL_RETURN3\nA\t"+cls+"\t"+returns+"\n")
+        z.writestr("MONTHLY_TOTAL_RETURN.tsv","ACCESSION_NUMBER\tMONTHLY_TOTAL_RETURN_ID\tCLASS_ID\tMONTHLY_TOTAL_RETURN1\tMONTHLY_TOTAL_RETURN2\tMONTHLY_TOTAL_RETURN3\nA\t1\t"+cls+"\t"+returns+"\n")
     return buf.getvalue()
 
 class NportTests(unittest.TestCase):
@@ -19,6 +19,10 @@ class NportTests(unittest.TestCase):
         self.assertEqual(row["returns_percent"],["1.2","-2","3"])
         self.assertFalse(row["publication_allowed"])
         self.assertEqual(len(row["source_digest"]),64)
+    def test_null_class(self):
+        row,=parse(archive(cls=""))
+        self.assertIsNone(row["class_id"])
+        self.assertEqual(row["return_id"],"1")
     def test_invalid_identity(self):
         with self.assertRaises(ValueError): list(parse(archive(cls="SPY")))
     def test_future_report(self):
