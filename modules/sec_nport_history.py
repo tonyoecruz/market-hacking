@@ -94,11 +94,14 @@ def parse(raw):
             series[key]=r["SERIES_ID"]
         fields=tuple(f"MONTHLY_TOTAL_RETURN{i}" for i in (1,2,3))
         seen=set()
-        for r in records(z,"MONTHLY_TOTAL_RETURN.tsv",("ACCESSION_NUMBER","CLASS_ID",*fields)):
-            acc,cls=r["ACCESSION_NUMBER"],r["CLASS_ID"]
-            if acc not in submissions or acc not in series or not re.fullmatch(r"C\d+",cls or ""):
+        for r in records(z,"MONTHLY_TOTAL_RETURN.tsv",("ACCESSION_NUMBER","MONTHLY_TOTAL_RETURN_ID","CLASS_ID",*fields)):
+            acc,cls=r["ACCESSION_NUMBER"],r["CLASS_ID"] or None
+            return_id=r["MONTHLY_TOTAL_RETURN_ID"]
+            if not return_id or not return_id.isdecimal():
+                raise ValueError("Invalid return row identity")
+            if acc not in submissions or acc not in series or (cls is not None and not re.fullmatch(r"C\d+",cls)):
                 raise ValueError("Unresolved class identity")
-            key=(acc,cls)
+            key=(acc,return_id)
             if key in seen:
                 raise ValueError("Duplicate return class")
             seen.add(key)
@@ -107,12 +110,14 @@ def parse(raw):
                 try:
                     v=Decimal(r[field])
                 except (InvalidOperation,TypeError):
+                    if r[field] not in ("",None):
+                        raise ValueError("Malformed reported return")
                     v=None
                 if v is not None and (not v.is_finite() or v< -100):
                     raise ValueError("Invalid reported percent return")
                 values.append(str(v) if v is not None else None)
             filing,report=submissions[acc]
-            yield dict(accession=acc,series_id=series[acc],class_id=cls,
+            yield dict(accession=acc,series_id=series[acc],class_id=cls,return_id=return_id,
                        filing_date=filing.isoformat(),report_date=report.isoformat(),
                        returns_percent=values,source_digest=digest,
                        publication_allowed=False)
