@@ -45,12 +45,19 @@ def registry(kind):
     if kind=="etfs":return {k:("etfs",k,v) for k,v in ETF.items()}
     raise ValueError("Unknown category")
 
-def validate_frame(frame,cutoff,required,kind):
+def validate_frame(frame,cutoff,required,kind,market='BR'):
     columns=set(BASE+required+("asset_id","ticker","market","available_on","evidence_digest","data_verified"))
     if not columns.issubset(frame.columns):
         raise IncompleteHistory("Missing fields: "+", ".join(sorted(columns-set(frame.columns))))
-    if frame.empty or not frame.market.eq("BR").all():
-        raise IncompleteHistory("Brazil historical universe required")
+    if market not in ("BR","US") or frame.empty or not frame.market.eq(market).all():
+        raise IncompleteHistory("Historical market mismatch")
+    if market=="US":
+        if kind!="etfs":
+            raise IncompleteHistory("US universe currently supports ETFs only")
+        if "currency" not in frame or not frame.currency.eq("USD").all():
+            raise IncompleteHistory("USD historical observations required")
+    elif "currency" in frame and not frame.currency.eq("BRL").all():
+        raise IncompleteHistory("BRL historical observations required")
     if frame.asset_id.isna().any() or frame.asset_id.duplicated().any() or frame.ticker.duplicated().any():
         raise IncompleteHistory("Ambiguous asset identity")
     if not all(isinstance(x,str) and 0<len(x)<=80 for x in frame.asset_id):
@@ -110,7 +117,8 @@ def run_model(d,mode,key):
     return ids,notes
 
 def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version,
-                   evidence_digest,benchmark_id,cost_bps=0,strategies=None):
+                   evidence_digest,benchmark_id,cost_bps=0,strategies=None,market='BR',
+                   benchmark_currency=None,risk_free_currency=None):
     """Compare only completed strategies; list blocked models and reasons.
     All frame metadata are upstream assertions and require independent review.
     No production publication. ETF Sharpe is explicitly a historical variant.
@@ -123,6 +131,13 @@ def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version
         raise IncompleteHistory("Verified benchmark identity required")
     if len(dates)!=13 or set(frames)!=set(dates):
         raise IncompleteHistory("Thirteen complete point-in-time frames required")
+    if market not in ("BR","US") or (market=="US" and kind!="etfs"):
+        raise IncompleteHistory("Unsupported historical universe")
+    currency="USD" if market=="US" else "BRL"
+    if market=="US" and (benchmark_currency!=currency or risk_free_currency!=currency):
+        raise IncompleteHistory("US benchmark and risk-free currency must be USD")
+    if any(v is not None and v!=currency for v in (benchmark_currency,risk_free_currency)):
+        raise IncompleteHistory("Historical reference currency mismatch")
     spec=registry(kind)
     chosen=list(spec) if strategies is None else list(strategies)
     if not chosen or len(set(chosen))!=len(chosen) or not set(chosen).issubset(spec):
@@ -133,7 +148,7 @@ def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version
         try:
             snapshots={}
             for cutoff in dates:
-                d=validate_frame(frames[cutoff],cutoff,required,kind)
+                d=validate_frame(frames[cutoff],cutoff,required,kind,market)
                 ids,n=run_model(d,mode,key)
                 snapshots[cutoff]=Snapshot(cutoff,max(d.available_on),ids,version,evidence_digest)
                 notes[name]=n
@@ -144,6 +159,6 @@ def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version
             blocked[name]=str(exc)
     ranking=[{"strategy":k,**v} for k,v in compare(initial)] if initial else []
     return {"status":"RESEARCH_ONLY","publication_allowed":False,"kind":kind,
-            "benchmark_id":benchmark_id,"evidence_digest":evidence_digest,
+            "market":market,"currency":currency,"benchmark_id":benchmark_id,"evidence_digest":evidence_digest,
             "complete":not blocked and len(initial)==len(chosen),"ranking":ranking,
             "dynamic":dynamic,"blocked":blocked,"notes":notes}
