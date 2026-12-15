@@ -61,7 +61,10 @@ def parse_date(value):
             pass
     raise ValueError("Invalid SEC date")
 
-def parse(raw):
+def parse(raw, diagnostics=None):
+    diagnostics = {} if diagnostics is None else diagnostics
+    def reject(reason):
+        diagnostics[reason] = diagnostics.get(reason, 0) + 1
     stream=io.BytesIO(raw) if isinstance(raw,bytes) else raw
     stream.seek(0)
     h=hashlib.sha256()
@@ -87,11 +90,18 @@ def parse(raw):
                 raise ValueError("Filing before report")
             submissions[key]=(filing,report)
         series={}
+        conflicts=set()
         for r in records(z,"FUND_REPORTED_INFO.tsv",("ACCESSION_NUMBER","SERIES_ID")):
             key=r["ACCESSION_NUMBER"]
-            if key in series or not re.fullmatch(r"S\d+",r["SERIES_ID"] or ""):
-                raise ValueError("Ambiguous series")
-            series[key]=r["SERIES_ID"]
+            sid=r["SERIES_ID"]
+            if not re.fullmatch(r"S[0-9]+",sid or ""):
+                conflicts.add(key)
+                reject("invalid_series_rows")
+                continue
+            if key in series and series[key]!=sid:
+                conflicts.add(key)
+                reject("conflicting_series_rows")
+            series[key]=sid
         fields=tuple(f"MONTHLY_TOTAL_RETURN{i}" for i in (1,2,3))
         seen=set()
         for r in records(z,"MONTHLY_TOTAL_RETURN.tsv",("ACCESSION_NUMBER","MONTHLY_TOTAL_RETURN_ID","CLASS_ID",*fields)):
@@ -99,8 +109,12 @@ def parse(raw):
             return_id=r["MONTHLY_TOTAL_RETURN_ID"]
             if not return_id or not return_id.isdecimal():
                 raise ValueError("Invalid return row identity")
-            if acc not in submissions or acc not in series or (cls is not None and not re.fullmatch(r"C\d+",cls)):
-                raise ValueError("Unresolved class identity")
+            if acc in conflicts or acc not in submissions or acc not in series:
+                reject("unresolved_series_returns")
+                continue
+            if cls is not None and not re.fullmatch(r"C[0-9]+",cls):
+                reject("invalid_class_returns")
+                continue
             key=(acc,return_id)
             if key in seen:
                 raise ValueError("Duplicate return class")
