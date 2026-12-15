@@ -21,6 +21,7 @@ jobs:
       - run: python -m unittest discover -s tests -p test_spreadsheet_data_quality.py
       - run: python -m unittest discover -s tests -p test_ai_strategy.py
       - run: python -m unittest discover -s tests -p test_strategy_backtest.py
+      - run: python -m unittest discover -s tests -p test_total_return_engine.py
       - run: python -m unittest discover -s tests -p test_historical_strategy_runner.py
       - run: python -m unittest discover -s tests -p test_historical_data.py
       - run: python -m unittest discover -s tests -p test_historical_reconstruction.py
