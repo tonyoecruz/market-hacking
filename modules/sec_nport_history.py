@@ -4,28 +4,39 @@ import hashlib
 import io
 import re
 import zipfile
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from urllib.request import Request, urlopen
 
-MAX_ZIP = 128 * 1024 * 1024
+MAX_ZIP = 768 * 1024 * 1024
 MAX_MEMBER = 256 * 1024 * 1024
 MAX_ROWS = 200000
 BASE = "https://www.sec.gov/files/dera/data/form-n-port-data-sets/"
 
+@contextmanager
 def download(year, quarter, user_agent):
     if type(year) is not int or not 2019 <= year <= 2100 or quarter not in (1,2,3,4):
         raise ValueError("Invalid quarter")
     if not isinstance(user_agent,str) or "@" not in user_agent or "\n" in user_agent:
         raise ValueError("SEC requires identifiable contact")
     url = BASE + f"{year}q{quarter}_nport.zip"
-    with urlopen(Request(url,headers={"User-Agent":user_agent}),timeout=60) as response:
-        if response.geturl() != url:
-            raise ValueError("Unexpected redirect")
-        raw = response.read(MAX_ZIP+1)
-    if len(raw)>MAX_ZIP:
-        raise ValueError("Archive exceeds limit")
-    return raw
+    with tempfile.TemporaryFile() as out:
+        size=0
+        with urlopen(Request(url,headers={"User-Agent":user_agent}),timeout=60) as response:
+            if response.geturl() != url:
+                raise ValueError("Unexpected redirect")
+            while True:
+                chunk=response.read(1024*1024)
+                if not chunk:
+                    break
+                size+=len(chunk)
+                if size>MAX_ZIP:
+                    raise ValueError("Archive exceeds limit")
+                out.write(chunk)
+        out.seek(0)
+        yield out
 
 def records(z, filename, required):
     matches=[i for i in z.infolist() if i.filename.lower()==filename.lower()]
@@ -51,10 +62,21 @@ def parse_date(value):
     raise ValueError("Invalid SEC date")
 
 def parse(raw):
-    if len(raw)>MAX_ZIP:
-        raise ValueError("Archive exceeds limit")
-    digest=hashlib.sha256(raw).hexdigest()
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+    stream=io.BytesIO(raw) if isinstance(raw,bytes) else raw
+    stream.seek(0)
+    h=hashlib.sha256()
+    size=0
+    while True:
+        chunk=stream.read(1024*1024)
+        if not chunk:
+            break
+        size+=len(chunk)
+        if size>MAX_ZIP:
+            raise ValueError("Archive exceeds limit")
+        h.update(chunk)
+    digest=h.hexdigest()
+    stream.seek(0)
+    with zipfile.ZipFile(stream) as z:
         submissions={}
         for r in records(z,"SUBMISSION.tsv",("ACCESSION_NUMBER","FILING_DATE","REPORT_DATE")):
             key=r["ACCESSION_NUMBER"]
