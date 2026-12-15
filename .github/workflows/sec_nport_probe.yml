@@ -46,11 +46,12 @@ jobs:
           if not agent:
               raise SystemExit("BLOCKED: configure SEC_USER_AGENT with a real operator contact")
           count=null_class=missing=0
+          diagnostics={}
           with download(2025,4,agent) as archive:
-              for row in parse(archive):
+              for row in parse(archive,diagnostics):
                   count+=1
                   null_class+=row["class_id"] is None
                   missing+=any(v is None for v in row["returns_percent"])
           if not count: raise SystemExit("Empty archive")
-          print(json.dumps(dict(rows=count,null_class=null_class,missing_returns=missing,publication_allowed=False)))
+          print(json.dumps(dict(rows=count,null_class=null_class,missing_returns=missing,excluded=diagnostics,publication_allowed=False)))
           PY
