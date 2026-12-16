@@ -1,0 +1,88 @@
+name: Validated SEC and CVM artifact import bridge
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/historical_artifact_bridge.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  nport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        archive: [0,1,2,3,4,5]
+        part: [0,1,2,3]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sec-nport-${{ matrix.archive }}
+          run-id: 49807149018
+          github-token: ${{ github.token }}
+          path: transfer
+      - name: Verify approved archive and transfer bounded compact rows
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          python - <<'PY'
+          import os,json,hashlib
+          from pathlib import Path
+          known={(2025,1):(29611,"f9ee99b89c52f627b03dac0550d5413242cca72385e341d57963c702d8141d85"),
+                 (2025,2):(30178,"a6590de801852766e743bcd7b98b6680e76873766164a651e074a87be527b04e"),
+                 (2025,3):(29506,"69c7c0565eadab658b98e2ba648ca179bd3dd26b23c8f05176f3d288674e8a89"),
+                 (2026,1):(28816,"13e35dc657ba96dbd8e7143f0b56e688fee7c930ad66cd01066ab56acb9c47e2"),
+                 (2026,2):(30587,"edd7e054963c456ac96299b959e0dd99314c8f00ccf0cca4c72b0cbb8f1d0944"),
+                 (2026,3):(29761,"1aa0634da2af0eaa7772e453bd3463c0e6d4434f181e49d8caaf473a3fe39b5a")}
+          manifest=json.loads(Path("transfer/sec_manifest.json").read_text())
+          y,q=manifest["year"],manifest["quarter"]
+          count,digest=known[y,q]
+          raw=Path("transfer/sec_rows.jsonl").read_bytes()
+          assert hashlib.sha256(raw).hexdigest()==digest==manifest["sha256"]
+          rows=[json.loads(x) for x in raw.splitlines()]
+          assert len(rows)==count==manifest["count"]
+          assert len({(r["accession"],r["return_id"]) for r in rows})==count
+          assert all(r["publication_allowed"] is False for r in rows)
+          part=int(os.environ["PART"])
+          lo=part*((count+3)//4)
+          hi=min(lo+(count+3)//4,count)
+          fields=("accession","return_id","series_id","class_id","filing_date","report_date","returns_percent","source_digest")
+          for i in range(lo,hi,100):
+              print("NPORT_TRANSFER",i,json.dumps([[r[k] for k in fields] for r in rows[i:min(i+100,hi)]],separators=(",",":")))
+          print("NPORT_BRIDGE_COMPLETE",y,q,part,lo,hi,count,digest)
+          PY
+  ipe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2025,2026]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cvm-ipe-events-${{ matrix.year }}
+          run-id: 49807369124
+          github-token: ${{ github.token }}
+          path: transfer
+      - name: Verify approved CVM inventory and transfer candidates
+        env:
+          YEAR: ${{ matrix.year }}
+        run: |
+          python - <<'PY'
+          import json,hashlib,os
+          from pathlib import Path
+          y=int(os.environ["YEAR"])
+          count,digest={2025:(3384,"8db7b017ab6671e0091a3ac67b7dc7303ef8bca31adcfd95253253a211804331"),
+                        2026:(2497,"2e2883d2d95cc423b80e9295bb860e3621dd81fabae2febab65678f6d4191ada")}[y]
+          raw=Path("transfer/cvm_ipe_events.jsonl").read_bytes()
+          assert hashlib.sha256(raw).hexdigest()==digest
+          rows=[json.loads(x) for x in raw.splitlines()]
+          assert len(rows)==count and all(r["event_verified"] is False for r in rows)
+          for i in range(0,len(rows),50):
+              print("IPE_TRANSFER",i,json.dumps(rows[i:i+50],ensure_ascii=True,separators=(",",":")))
+          print("IPE_BRIDGE_COMPLETE",y,count,digest)
+          PY

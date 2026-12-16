@@ -1,0 +1,84 @@
+name: SEC missing historical quarters
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sec_missing_quarters.yml'
+permissions:
+  contents: read
+jobs:
+  ncen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        period: ['2024:4','2025:1','2025:2','2025:3','2026:1','2026:2','2026:3']
+    env:
+      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+      PERIOD: ${{ matrix.period }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python - <<'PY'
+          import os,json
+          from modules.sec_ncen_history import download,parse
+          y,q=map(int,os.environ["PERIOD"].split(":"))
+          rows=list(parse(download(y,q,os.environ["SEC_USER_AGENT"])))
+          assert rows and len({(r["accession"],r["series_id"]) for r in rows})==len(rows)
+          for i in range(0,len(rows),50):
+              print("NCEN_TRANSFER",json.dumps(rows[i:i+50],separators=(",",":")))
+          print("NCEN_COMPLETE",len(rows),sum(r["is_etf"] is True for r in rows))
+          PY
+  nport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        period: ['2025:1','2025:2','2025:3','2026:1','2026:2','2026:3']
+    env:
+      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+      PERIOD: ${{ matrix.period }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate and transfer bounded return records
+        run: |
+          python - <<'PY'
+          import os,json,hashlib
+          from modules.sec_nport_history import download,parse
+          y,q=map(int,os.environ["PERIOD"].split(":"))
+          diagnostics={}
+          with download(y,q,os.environ["SEC_USER_AGENT"]) as archive:
+              rows=list(parse(archive,diagnostics))
+          assert rows and len({(r["accession"],r["return_id"]) for r in rows})==len(rows)
+          assert all(r["publication_allowed"] is False for r in rows)
+          with open("sec_rows.jsonl","wb") as f:
+              for r in rows:
+                  f.write((json.dumps(r,sort_keys=True,allow_nan=False)+"\n").encode())
+          with open("sec_rows.jsonl","rb") as f:
+              digest=hashlib.file_digest(f,"sha256").hexdigest()
+          with open("sec_manifest.json","w") as f:
+              json.dump(dict(count=len(rows),sha256=digest,excluded=diagnostics,year=y,quarter=q),f)
+          print("NPORT_COMPLETE",len(rows),digest,diagnostics)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sec-nport-${{ strategy.job-index }}
+          path: |
+            sec_rows.jsonl
+            sec_manifest.json
+          retention-days: 1
+          if-no-files-found: error

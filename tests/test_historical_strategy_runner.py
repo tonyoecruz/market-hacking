@@ -34,4 +34,24 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(registry("stocks")),18)
         self.assertEqual(len(registry("fiis")),6)
         self.assertEqual(len(registry("etfs")),5)
+    def test_reference_integration(self):
+        from routes.engines.historical_strategy_runner import reference_context
+        rows=[dict(series="SGS12",observation_date=d.isoformat(),value="0.05",
+                   unit="percent_daily",source_digest=EVIDENCE) for d in DATES[1:]]
+        ctx=reference_context(DATES,rows,"BR",expected_sessions=DATES[1:],series="SGS12")
+        self.assertEqual(ctx["factors"],[1.0005]*12)
+        result=run_comparison("fiis",DATES,frames(),
+            [{f"ID{i}":1.01+i/1000 for i in range(12)} for _ in range(12)],None,
+            version=VERSION,evidence_digest=EVIDENCE,benchmark_id="SGS12",strategies=["magic_fii"],
+            reference_rows=rows,reference_series="SGS12",reference_sessions=DATES[1:])
+        self.assertEqual(result["financial_references"]["series"],"SGS12")
+        with self.assertRaises(IncompleteHistory):
+            reference_context(DATES,rows[:-1],"BR",expected_sessions=DATES[1:],series="SGS12")
+        usd=[dict(series="DGS3MO",observation_date=(d-timedelta(days=1)).isoformat(),
+                  value="4.2",unit="percent_annual",source_digest=EVIDENCE) for d in DATES]
+        ctx=reference_context(DATES,usd,"US")
+        self.assertEqual(ctx["kind"],"annual_yield_only")
+        self.assertNotIn("factors",ctx)
+        with self.assertRaises(IncompleteHistory):
+            reference_context(DATES,usd[1:],"US")
 if __name__=="__main__":unittest.main()

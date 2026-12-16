@@ -1,0 +1,57 @@
+name: SEC N-PORT official archive probe
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sec_nport_probe.yml'
+      - 'modules/sec_nport*.py'
+      - 'database/sql/sec_nport_history_candidate.sql'
+      - 'tests/test_sec_nport*.py'
+permissions:
+  contents: read
+jobs:
+  postgres-and-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-test-password
+          POSTGRES_DB: scope3_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DB: postgresql+psycopg2://postgres:ci-only-test-password@localhost:5432/scope3_test
+      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install sqlalchemy==2.0.59 psycopg2-binary==2.9.13
+      - run: python -m unittest discover -s tests -p 'test_sec_nport*.py'
+      - name: PostgreSQL integration and role isolation
+        run: python -m unittest discover -s tests -p 'integration_sec_nport.py'
+      - name: Official SEC source probe
+        run: |
+          python - <<'PY'
+          import os,json
+          from modules.sec_nport_history import download,parse
+          agent=os.environ.get("SEC_USER_AGENT","")
+          if not agent:
+              raise SystemExit("BLOCKED: configure SEC_USER_AGENT with a real operator contact")
+          count=null_class=missing=0
+          diagnostics={}
+          with download(2025,4,agent) as archive:
+              for row in parse(archive,diagnostics):
+                  count+=1
+                  null_class+=row["class_id"] is None
+                  missing+=any(v is None for v in row["returns_percent"])
+          if not count: raise SystemExit("Empty archive")
+          print(json.dumps(dict(rows=count,null_class=null_class,missing_returns=missing,excluded=diagnostics,publication_allowed=False)))
+          PY

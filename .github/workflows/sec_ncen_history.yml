@@ -1,0 +1,35 @@
+name: SEC N-CEN classification validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'modules/sec_ncen_history.py'
+      - 'tests/test_sec_ncen_history.py'
+      - '.github/workflows/sec_ncen_history.yml'
+permissions:
+  contents: read
+jobs:
+  ncen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_sec_ncen_history.py
+      - name: Official archive classification
+        run: |
+          python - <<'PY'
+          import os,json
+          from modules.sec_ncen_history import download,parse
+          rows=list(parse(download(2025,4,os.environ["SEC_USER_AGENT"])))
+          assert rows and any(r["is_etf"] is True for r in rows)
+          for i in range(0,len(rows),50):
+              print("NCEN_TRANSFER",json.dumps(rows[i:i+50],separators=(",",":")))
+          print("NCEN_COMPLETE",len(rows),sum(r["is_etf"] is True for r in rows))
+          PY

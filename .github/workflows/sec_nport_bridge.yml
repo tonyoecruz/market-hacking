@@ -1,0 +1,44 @@
+name: SEC validated research bridge
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sec_nport_bridge.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sec-research-2025q4
+          run-id: 49646559717
+          github-token: ${{ github.token }}
+          path: transfer
+      - name: Emit bounded public-source transfer chunks
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          raw=Path("transfer/sec_rows.jsonl").read_bytes()
+          assert hashlib.sha256(raw).hexdigest()=="98a6dcc2bf22696dd930606f7397450337bdaa7c1aaa6729e56c1171f0840e13"
+          rows=[json.loads(line) for line in raw.splitlines()]
+          assert len(rows)==29338
+          p=int(os.environ["PART"])
+          lo=p*2500
+          hi=min(lo+2500,len(rows))
+          for i in range(lo,hi,100):
+              chunk=rows[i:min(i+100,hi)]
+              assert all(r["publication_allowed"] is False for r in chunk)
+              print("SEC_TRANSFER "+str(i)+" "+json.dumps([[r[k] for k in ("accession","return_id","series_id","class_id","filing_date","report_date","returns_percent","source_digest")] for r in chunk],separators=(",",":")))
+          print("SEC_TRANSFER_COMPLETE",p,hi-lo)
+          PY

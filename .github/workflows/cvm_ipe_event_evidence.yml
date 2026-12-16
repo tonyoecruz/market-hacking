@@ -1,0 +1,47 @@
+name: CVM corporate event evidence inventory
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'modules/cvm_ipe_event_evidence.py'
+      - '.github/workflows/cvm_ipe_event_evidence.yml'
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2025,2026]
+    env:
+      YEAR: ${{ matrix.year }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python - <<'PY'
+          import json,os,hashlib
+          from modules.cvm_ipe_event_evidence import download,parse
+          y=int(os.environ["YEAR"])
+          diagnostics={}
+          rows=list(parse(download(y),y,diagnostics))
+          assert rows and all(not r["event_verified"] for r in rows)
+          with open("cvm_ipe_events.jsonl","wb") as f:
+              for r in rows:
+                  f.write((json.dumps(r,ensure_ascii=True,sort_keys=True)+"\n").encode())
+          with open("cvm_ipe_events.jsonl","rb") as f:
+              digest=hashlib.file_digest(f,"sha256").hexdigest()
+          print("IPE_COMPLETE",y,len(rows),digest,diagnostics)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cvm-ipe-events-${{ matrix.year }}
+          path: cvm_ipe_events.jsonl
+          retention-days: 1
+          if-no-files-found: error

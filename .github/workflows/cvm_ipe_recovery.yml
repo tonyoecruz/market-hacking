@@ -1,0 +1,72 @@
+name: CVM IPE missing transfer and exclusion audit
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cvm_ipe_recovery.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cvm-ipe-events-2025
+          run-id: 49807369124
+          github-token: ${{ github.token }}
+          path: transfer
+      - run: |
+          python - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          raw=Path("transfer/cvm_ipe_events.jsonl").read_bytes()
+          assert hashlib.sha256(raw).hexdigest()=="8db7b017ab6671e0091a3ac67b7dc7303ef8bca31adcfd95253253a211804331"
+          rows=[json.loads(x) for x in raw.splitlines()]
+          assert len(rows)==3384
+          for i in range(3200,3250,5):
+              print("IPE_RECOVER",i,json.dumps(rows[i:i+5],ensure_ascii=True,separators=(",",":")))
+          print("IPE_RECOVER_COMPLETE",50)
+          PY
+  exclusions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2025,2026]
+    env:
+      YEAR: ${{ matrix.year }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python - <<'PY'
+          import csv,io,zipfile,re,os,json
+          from collections import Counter
+          from datetime import date
+          from modules.cvm_ipe_event_evidence import download,normalize,KEYWORDS
+          y=int(os.environ["YEAR"])
+          with zipfile.ZipFile(io.BytesIO(download(y))) as z:
+              f=next(i for i in z.infolist() if i.filename.lower().endswith(".csv"))
+              raw=z.read(f)
+          try: s=raw.decode("utf-8-sig")
+          except UnicodeDecodeError: s=raw.decode("latin1")
+          c=Counter()
+          for r in csv.DictReader(io.StringIO(s),delimiter=";"):
+              if not KEYWORDS.search(normalize(" ".join(r.get(k) or "" for k in ("Categoria","Tipo","Especie","Assunto")))):
+                  continue
+              try: delivered=date.fromisoformat(r["Data_Entrega"][:10])
+              except (ValueError,TypeError): c["invalid_date"]+=1; continue
+              issues=[]
+              if len(re.sub(r"\D","",r["CNPJ_Companhia"]))!=14: issues.append("cnpj")
+              if not r["Protocolo_Entrega"].strip(): issues.append("protocol")
+              if not r["Versao"].strip(): issues.append("version")
+              if delivered.year!=y: issues.append("delivery_year")
+              if not r["Link_Download"].strip().startswith(("http://","https://")): issues.append("url")
+              if issues: c["+".join(issues)]+=1
+          print("IPE_EXCLUSIONS",y,json.dumps(c,sort_keys=True))
+          PY
