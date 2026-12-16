@@ -21,6 +21,9 @@
         </header>
 
         <main class="flex-1 overflow-y-auto p-6">
+{% set market_widget_kind = "etfs" %}
+{% include "components/market_quote_widget.html" %}
+
 {% if user %}
 <section class="rounded-xl border border-gray-600 p-4 mb-4">
   <button type="button" id="strategy-lab-btn" class="rounded-lg px-4 py-2 bg-primary/20 text-primary font-semibold" data-kind="etfs">📊 Analisar estratégias — 12 meses</button>
