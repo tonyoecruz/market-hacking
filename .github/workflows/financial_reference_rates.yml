@@ -1,0 +1,40 @@
+name: Official financial reference validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'modules/financial_reference_rates.py'
+      - 'tests/test_financial_reference_rates.py'
+      - '.github/workflows/financial_reference_rates.yml'
+permissions:
+  contents: read
+jobs:
+  references:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        series: [SGS11, SGS12, DGS3MO]
+    env:
+      SERIES: ${{ matrix.series }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_financial_reference_rates.py
+      - name: Validate official observations
+        run: |
+          python - <<'PY'
+          import os,json
+          from datetime import date
+          from modules.financial_reference_rates import collect
+          rows=collect(os.environ["SERIES"],date(2025,1,1),date(2025,12,31))
+          assert 220 <= len(rows) <= 260
+          for i in range(0,len(rows),50):
+              print("REFERENCE_TRANSFER",json.dumps(rows[i:i+50],separators=(",",":")))
+          print("REFERENCE_COMPLETE",len(rows))
+          PY
