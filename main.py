@@ -144,8 +144,9 @@ def run_background_startup():
     logger.info("✅ SCOPE3 BACKGROUND TASKS READY")
     if not shutdown_requested.is_set():
         try:
-            from modules.bolsai_daily import validate_once
+            from modules.bolsai_daily import validate_once, bootstrap_pro_once
             validate_once(db_manager.engine)
+            bootstrap_pro_once(db_manager.engine)
         except Exception as exc:
             logger.warning("Bolsai one-time validation unavailable: %s",type(exc).__name__)
 
