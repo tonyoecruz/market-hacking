@@ -10,7 +10,8 @@ MAX_BYTES=32*1024*1024
 def download(year,agent):
     if year not in RELEASES or "@" not in agent or "\n" in agent or "\r" in agent:
         raise ValueError("Unreviewed source or missing contact")
-    url=BASE+f"investment-company-series-class-{year}.csv"
+    urls={2023:BASE+"investment_company_series_class_2023.csv",2024:BASE.replace("series-class-information","series-and-class-information")+"investment-company-series-class-2024.csv",2025:BASE+"investment-company-series-class-2025.csv",2026:BASE+"investment-company-series-class-2026.csv"}
+    url=urls[year]
     with urlopen(Request(url,headers={"User-Agent":agent}),timeout=60) as response:
         if response.geturl()!=url: raise ValueError("Unexpected redirect")
         raw=response.read(MAX_BYTES+1)
