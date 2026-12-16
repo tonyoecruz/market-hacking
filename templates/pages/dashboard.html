@@ -275,6 +275,31 @@
         <!-- Dashboard Content -->
         <div class="p-6 space-y-6" id="dashboard-content">
 
+            <section class="chart-container">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <h2 class="text-lg font-semibold text-white">Minhas carteiras</h2>
+                    <form id="wallet-create-form" class="flex flex-wrap gap-2">
+                        <input id="wallet-new-name" maxlength="60" required class="filter-date" placeholder="Nome da nova carteira">
+                        <button type="submit" class="filter-btn">+ Criar carteira</button>
+                    </form>
+                </div>
+                <p id="wallet-create-message" role="status" class="text-sm text-gray-400"></p>
+                <div id="wallet-cards" class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3"></div>
+            </section>
+            <section class="chart-container">
+                <h2 class="chart-title">Rentabilidade acumulada (%) × CDI</h2>
+                <div class="flex flex-wrap gap-2 mb-3 items-center">
+                    <label>De <input id="performance-from" type="date" class="filter-date"></label>
+                    <label>Até <input id="performance-to" type="date" class="filter-date"></label>
+                    <select id="performance-period" class="filter-select" aria-label="Frequência">
+                        <option value="auto">Automático</option><option value="daily">Diária</option>
+                        <option value="weekly">Semanal</option><option value="monthly">Mensal</option>
+                    </select>
+                    <button type="button" id="performance-reset" class="filter-btn">Todo período</button>
+                </div>
+                <p id="performance-status" class="text-xs text-gray-400 mb-3" role="status"></p>
+                <div style="height:350px"><canvas id="chart-performance"></canvas></div>
+            </section>
             <!-- Empty State (hidden by default) -->
             <div id="empty-state" class="hidden">
                 <div class="chart-container text-center py-16">
@@ -340,16 +365,6 @@
                         <p id="kpi-dividendos" class="text-2xl font-bold text-white"><span
                                 class="skeleton inline-block w-28 h-7">&nbsp;</span></p>
                         <p class="text-xs text-gray-500 mt-1">Dividendos Estimados (12m)</p>
-                    </div>
-                </div>
-
-                <!-- Evolucao Patrimonial (full width) -->
-                <div class="chart-container">
-                    <div class="chart-title">
-                        <span>&#128200;</span> Evolucao Patrimonial
-                    </div>
-                    <div style="height: 300px;">
-                        <canvas id="chart-evolucao"></canvas>
                     </div>
                 </div>
 
@@ -519,32 +534,76 @@
     });
 
     function renderWalletFilter(wallets) {
-        if (walletsLoaded) return;
-        walletsLoaded = true;
-
         const container = document.getElementById('wallet-checkboxes');
-        if (!wallets || wallets.length === 0) {
-            container.innerHTML = '<p class="px-4 py-2 text-gray-500 text-xs">Nenhuma carteira</p>';
-            return;
+        const selected = new Set([...container.querySelectorAll('input:checked')].map(e=>e.value));
+        container.replaceChildren();
+        const cards = document.getElementById('wallet-cards');
+        cards.replaceChildren();
+        for (const w of wallets || []) {
+            const row = document.createElement('div');
+            row.className = 'wallet-item flex items-center justify-between px-4 py-2';
+            const label = document.createElement('label');
+            label.className = 'flex items-center gap-2';
+            const cb = document.createElement('input');
+            cb.type='checkbox'; cb.className='wallet-checkbox'; cb.value=String(w.id);
+            cb.checked=selected.has(cb.value); cb.addEventListener('change',onWalletFilterChange);
+            label.append(cb,document.createTextNode(w.name)); row.append(label);
+            if (w.name !== 'Principal') {
+                const del=document.createElement('button'); del.type='button'; del.textContent='Excluir';
+                del.className='text-red-400 text-xs'; del.addEventListener('click',()=>deleteWallet(w.id,w.name)); row.append(del);
+            }
+            container.append(row);
+            const card=document.createElement('button'); card.type='button';
+            card.className='filter-btn text-left p-3'; card.textContent=w.name;
+            card.addEventListener('click',()=>{for(const x of container.querySelectorAll('input'))x.checked=x.value===String(w.id);onWalletFilterChange();});
+            cards.append(card);
         }
+        const all=document.createElement('button'); all.type='button';all.className='filter-btn';all.textContent='Todas as carteiras';
+        all.addEventListener('click',()=>{for(const x of container.querySelectorAll('input'))x.checked=false;onWalletFilterChange();});
+        cards.append(all);
+    }
 
-        let html = '';
-        for (const w of wallets) {
-            html += `<div class="wallet-item flex items-center justify-between px-4 py-1.5 hover:bg-dark-700/50">
-                <label class="flex items-center gap-2 cursor-pointer flex-1">
-                    <input type="checkbox" class="wallet-checkbox" value="${w.id}" onchange="onWalletFilterChange()">
-                    <span class="text-sm text-gray-300">${w.name}</span>
-                </label>
-                <button onclick="deleteWallet(${w.id}, '${w.name.replace(/'/g, "\\'")}')"
-                    class="text-gray-600 hover:text-red-400 transition-colors p-1 ml-2" title="Excluir carteira">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                            d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
-                    </svg>
-                </button>
-            </div>`;
+    async function createDashboardWallet(event) {
+        event.preventDefault();
+        const input=document.getElementById('wallet-new-name'),msg=document.getElementById('wallet-create-message');
+        try {
+            const r=await fetch('/dashboard/api/wallet/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:input.value})});
+            const data=await r.json();
+            if(!r.ok) throw Error(typeof data.detail==='string'?data.detail:'Falha ao criar carteira');
+            input.value='';msg.textContent='Carteira criada.';await loadAnalytics();
+        }catch(e){msg.textContent=e.message;}
+    }
+
+    let performanceData=null, performanceRequest=0;
+    async function loadPerformance() {
+        const id=++performanceRequest;
+        const selected=[...document.querySelectorAll('.wallet-checkbox:checked')].map(e=>e.value);
+        try {
+            const res=await fetch('/dashboard/api/performance?'+new URLSearchParams({wallet_ids:selected.join(',')}),{cache:'no-store'});
+            if(!res.ok)throw Error('Histórico indisponível');
+            const data=await res.json();if(id!==performanceRequest)return;
+            performanceData=data;renderPerformance();
+        }catch(e){if(id===performanceRequest)document.getElementById('performance-status').textContent=e.message;}
+    }
+    function renderPerformance() {
+        const d=performanceData;if(!d)return;
+        const from=document.getElementById('performance-from').value,to=document.getElementById('performance-to').value;
+        let indices=d.dates.map((_,i)=>i).filter(i=>(!from||d.dates[i]>=from)&&(!to||d.dates[i]<=to));
+        const mode=document.getElementById('performance-period').value;
+        const freq=mode==='auto'?(indices.length>260?'monthly':indices.length>90?'weekly':'daily'):mode;
+        if(freq!=='daily'){
+            const buckets=new Map();
+            for(const i of indices){
+                const day=d.dates[i], dt=new Date(day+'T12:00:00Z');
+                if(freq==='weekly')dt.setUTCDate(dt.getUTCDate()-((dt.getUTCDay()+6)%7));
+                const key=freq==='monthly'?day.slice(0,7):dt.toISOString().slice(0,10);
+                buckets.set(key,i);
+            }
+            indices=[...buckets.values()];
         }
-        container.innerHTML = html;
+        const label=document.getElementById('performance-status');
+        label.textContent=(indices.length?d.method:'Aguardando cotações e CDI de pregões completos. Não há histórico inventado.')+' Frequência: '+({daily:'diária',weekly:'semanal',monthly:'mensal'}[freq])+'.';
+        getOrCreateChart('chart-performance',{type:'line',data:{labels:indices.map(i=>d.dates[i]),datasets:d.series.map((s,j)=>({label:s.name,data:indices.map(i=>s.values[i]),borderColor:s.name==='CDI'?'#F59E0B':COLORS.palette[j%COLORS.palette.length],borderDash:s.name==='CDI'?[6,4]:[],spanGaps:false,pointRadius:indices.length>90?0:2,borderWidth:2,tension:0}))},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},scales:{y:{ticks:{callback:v=>v.toFixed(2)+'%'}},x:{ticks:{maxTicksLimit:12}}},plugins:{tooltip:{callbacks:{label:c=>c.dataset.label+': '+Number(c.parsed.y).toFixed(2)+'%'}}}}});
     }
 
     function onWalletFilterChange() {
@@ -647,6 +706,9 @@
             document.getElementById('last-update-time').textContent =
                 'Atualizado: ' + new Date().toLocaleTimeString('pt-BR');
 
+            if (!resp.ok) throw Error('Não foi possível carregar as carteiras');
+            renderWalletFilter(data.wallets);
+            loadPerformance();
             // Handle empty portfolio
             if (data.kpis.num_ativos === 0) {
                 document.getElementById('empty-state').classList.remove('hidden');
@@ -664,13 +726,14 @@
             renderKPIs(data.kpis);
 
             // Render charts
-            renderEvolucaoChart(data.evolucao_patrimonial);
+
             renderCarteirasChart(data.comparativo_carteiras);
             renderClasseDoughnut(data.distribuicao_classe);
             renderPerfClasseChart(data.performance_classe);
             renderAssetsTable(data.assets_detail);
 
         } catch (err) {
+            document.getElementById('wallet-create-message').textContent='Não foi possível consultar as carteiras.';
             console.error('[Dashboard] Analytics load error:', err);
         }
     }
@@ -901,6 +964,7 @@
         });
     }
 
+    function escapeWalletText(value) { const e=document.createElement('div');e.textContent=String(value);return e.innerHTML.replace(/['"]/g,c=>c==='\''?'&#39;':'&quot;'); }
     function renderAssetsTable(assets) {
         const tbody = document.getElementById('table-assets-detail');
 
@@ -911,6 +975,7 @@
 
         let html = '';
         for (const a of assets) {
+            if(!/^[A-Z0-9.\\-]{1,16}$/.test(a.ticker)) continue;
             const gainClass = a.gain_pct >= 0 ? 'text-green-400' : 'text-red-400';
             const gainSign = a.gain_pct >= 0 ? '+' : '';
             const classBadge = {
@@ -920,9 +985,9 @@
             }[a.classe] || 'bg-gray-500/20 text-gray-400';
 
             html += `<tr>
-            <td class="text-white font-semibold">${a.ticker}</td>
+            <td class="text-white font-semibold">${escapeWalletText(a.ticker)}</td>
             <td><span class="px-2 py-0.5 rounded text-xs font-bold ${classBadge}">${a.classe}</span></td>
-            <td class="text-gray-400 text-xs">${a.wallet_name}</td>
+            <td class="text-gray-400 text-xs">${escapeWalletText(a.wallet_name)}</td>
             <td class="text-right text-gray-300">${a.quantity}</td>
             <td class="text-right text-gray-400">${formatBRL(a.avg_price)}</td>
             <td class="text-right text-gray-300">${formatBRL(a.current_price)}</td>
@@ -933,10 +998,10 @@
             <td class="text-right text-gray-300">${a.est_dividends > 0 ? formatBRL(a.est_dividends) : '-'}</td>
             <td class="text-center">
                 <div class="flex items-center justify-center gap-2">
-                    <button onclick="openEditModal('${a.ticker}', ${a.quantity}, ${a.avg_price})" class="p-1.5 text-blue-400 hover:bg-blue-500/10 rounded transition-colors" title="Editar">
+                    <button onclick="openEditModal('${a.ticker}', ${a.quantity}, ${a.avg_price}, ${a.wallet_id})" class="p-1.5 text-blue-400 hover:bg-blue-500/10 rounded transition-colors" title="Editar">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path></svg>
                     </button>
-                    <button onclick="deleteAsset('${a.ticker}')" class="p-1.5 text-red-400 hover:bg-red-500/10 rounded transition-colors" title="Excluir">
+                    <button onclick="deleteAsset('${a.ticker}', ${a.wallet_id})" class="p-1.5 text-red-400 hover:bg-red-500/10 rounded transition-colors" title="Excluir">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
                     </button>
                 </div>
@@ -948,7 +1013,9 @@
 
     // ===================== EDIT/DELETE ACTIONS =====================
 
-    function openEditModal(ticker, qty, price) {
+    let editWalletId=null;
+    function openEditModal(ticker, qty, price, walletId) {
+        editWalletId=walletId;
         document.getElementById('edit-ticker').value = ticker;
         document.getElementById('edit-ticker-display').value = ticker;
         document.getElementById('edit-qty').value = qty;
@@ -981,6 +1048,7 @@
             formData.append('ticker', ticker);
             formData.append('quantity', qty);
             formData.append('price', price);
+            formData.append('wallet_id',editWalletId);
 
             const resp = await fetch('/dashboard/api/wallet/edit', {
                 method: 'PUT',
@@ -1004,13 +1072,13 @@
         }
     }
 
-    async function deleteAsset(ticker) {
+    async function deleteAsset(ticker,walletId) {
         if (!confirm(`Tem certeza que deseja remover ${ticker} da sua carteira?`)) {
             return;
         }
 
         try {
-            const resp = await fetch(`/dashboard/api/wallet/remove/${ticker}`, {
+            const resp = await fetch(`/dashboard/api/wallet/remove/${encodeURIComponent(ticker)}?wallet_id=${walletId}`, {
                 method: 'DELETE'
             });
 
@@ -1085,6 +1153,9 @@
 
     // ===================== INIT =====================
     window.addEventListener('DOMContentLoaded', () => {
+        document.getElementById('wallet-create-form').addEventListener('submit',createDashboardWallet);
+        for(const id of ['performance-from','performance-to','performance-period'])document.getElementById(id).addEventListener('change',renderPerformance);
+        document.getElementById('performance-reset').addEventListener('click',()=>{document.getElementById('performance-from').value='';document.getElementById('performance-to').value='';document.getElementById('performance-period').value='auto';renderPerformance();});
         loadAnalytics();
         refreshGlobalMarket(false);
         loadInvestorsDashboard();
