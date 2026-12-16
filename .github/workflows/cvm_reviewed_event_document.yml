@@ -1,0 +1,26 @@
+name: CVM reviewed event document evidence
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cvm_reviewed_event_document.yml'
+permissions:
+  contents: read
+jobs:
+  reviewed-document:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Hash exact CVM filing
+        run: |
+          python - <<'PY'
+          from urllib.request import Request,urlopen
+          from urllib.parse import urlparse
+          import hashlib,json
+          url="https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?Tela=ext&descTipo=IPE&CodigoInstituicao=1&numProtocolo=1460400&numSequencia=985106&numVersao=1"
+          with urlopen(Request(url,headers={"User-Agent":"SCOPE3 historical research"}),timeout=60) as r:
+              assert urlparse(r.geturl()).hostname=="www.rad.cvm.gov.br"
+              raw=r.read(4*1024*1024+1)
+          assert raw.startswith(b"%PDF-") and 1000<len(raw)<=4*1024*1024
+          print("CVM_REVIEWED_DOCUMENT",json.dumps(dict(protocol="005258IPE221220250102551093-90",version="1",sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))))
+          PY
