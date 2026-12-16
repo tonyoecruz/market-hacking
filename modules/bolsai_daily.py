@@ -61,7 +61,7 @@ def choose_candidates(rows, priority, maximum):
                 out.append(by_kind[k].pop(0))
     return out[:maximum]
 
-def reserve(engine, user_id, manual=False, now=None):
+def reserve(engine, user_id, manual=False, now=None, validation=False):
     now = now or datetime.now(timezone.utc)
     quota_day = now.astimezone(timezone.utc).date()
     local_day = now.astimezone(LOCAL).date()
@@ -78,9 +78,11 @@ def reserve(engine, user_id, manual=False, now=None):
         used = conn.execute(text(f"SELECT coalesce(sum(reserved),0) FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day"),{"day":quota_day}).scalar_one()
         if conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day AND status IN ('RATE_LIMIT','AUTH_ERROR'))"),{"day":quota_day}).scalar():
             return {"status":"BLOCKED","remaining":0}
-        if not manual and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
+        if validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='VALIDATION')")).scalar():
             return {"status":"CACHED","remaining":max(0,LIMIT-used)}
-        cap = min(CYCLE_LIMIT,LIMIT-used)
+        if not manual and not validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
+            return {"status":"CACHED","remaining":max(0,LIMIT-used)}
+        cap = min(3 if validation else CYCLE_LIMIT,LIMIT-used)
         if cap <= 0:
             return {"status":"BUDGET_EXHAUSTED","remaining":0}
         priority=set(conn.execute(text("SELECT DISTINCT upper(trim(ticker)) FROM public.portfolio WHERE user_id=:uid"),{"uid":user_id}).scalars())
@@ -93,14 +95,18 @@ def reserve(engine, user_id, manual=False, now=None):
         SELECT u.kind,u.ticker FROM universe u JOIN unambiguous a USING(ticker)
         LEFT JOIN {SCHEMA}.bolsai_quote_cache q ON q.asset_type=u.kind AND q.ticker=u.ticker
         ORDER BY q.fetched_at NULLS FIRST,u.ticker""")).all()
-        candidates=choose_candidates(rows,priority,cap)
+        if validation:
+            samples={("stocks","PETR4"),("fiis","MXRF11"),("etfs","BOVA11")}
+            candidates=[tuple(row) for row in rows if tuple(row) in samples][:cap]
+        else:
+            candidates=choose_candidates(rows,priority,cap)
         if not candidates:
             return {"status":"NO_CANDIDATES","remaining":LIMIT-used}
         cycle_id=str(uuid.uuid4())
         conn.execute(text(f"""INSERT INTO {SCHEMA}.bolsai_cycles
             (id,quota_day,local_day,mode,started_at,reserved,status)
             VALUES (CAST(:id AS uuid),:qd,:ld,:mode,:now,:n,'RUNNING')"""),
-            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"MANUAL" if manual else "AUTO","now":now,"n":len(candidates)})
+            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"VALIDATION" if validation else "MANUAL" if manual else "AUTO","now":now,"n":len(candidates)})
         return {"status":"ACCEPTED","cycle_id":cycle_id,"remaining":LIMIT-used-len(candidates),
                 "quota_day":quota_day,"candidates":candidates}
 
@@ -186,3 +192,13 @@ def status(engine, cycle_id):
         row=conn.execute(text(f"""SELECT status,reserved,attempted,updated,coverage
             FROM {SCHEMA}.bolsai_cycles WHERE id=CAST(:id AS uuid)"""),{"id":str(uuid.UUID(cycle_id))}).mappings().first()
     return dict(row) if row else {"status":"NOT_FOUND"}
+
+def validate_once(engine):
+    if not enabled() or os.getenv("BOLSAI_VALIDATE_ON_DEPLOY","").lower()!="true":
+        return
+    user_id=os.getenv("BOLSAI_OWNER_USER_ID","").strip()
+    if not user_id.isdigit():
+        return
+    reservation=reserve(engine,int(user_id),validation=True)
+    if reservation["status"]=="ACCEPTED":
+        run(engine,reservation)
