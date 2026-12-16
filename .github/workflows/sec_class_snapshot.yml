@@ -1,0 +1,42 @@
+name: SEC class snapshot validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'modules/sec_class_snapshot.py'
+      - 'tests/test_sec_class_snapshot.py'
+      - '.github/workflows/sec_class_snapshot.yml'
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2023, 2024, 2025, 2026]
+    env:
+      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+      YEAR: ${{ matrix.year }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_sec_class_snapshot.py
+      - name: Validate official source and emit public identity records
+        run: |
+          python - <<'PY'
+          import os,json,hashlib
+          from modules.sec_class_snapshot import download,parse_snapshot
+          year=int(os.environ["YEAR"])
+          raw=download(year,os.environ["SEC_USER_AGENT"])
+          rows=list(parse_snapshot(raw,year))
+          assert rows and len(rows)<=100000
+          for i in range(0,len(rows),100):
+              print("SEC_CLASS_TRANSFER",i,json.dumps(rows[i:i+100],separators=(",",":")))
+          print("SEC_CLASS_COMPLETE",year,len(rows),hashlib.sha256(raw).hexdigest())
+          PY
