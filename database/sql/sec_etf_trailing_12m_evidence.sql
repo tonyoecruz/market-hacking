@@ -14,7 +14,7 @@ WITH rolling AS (
  WINDOW w AS (PARTITION BY series_id,class_id ORDER BY return_month ROWS BETWEEN 11 PRECEDING AND CURRENT ROW)
 )
 SELECT series_id,class_id,ticker,start_month,end_month,available_on,trailing_return,monthly_factors,
- 'USD'::text AS currency,'SEC_NPORT_FUND_REPORTED'::text AS return_basis,
+ NULL::text AS currency,'SEC_NPORT_FUND_REPORTED'::text AS return_basis,
  false AS publication_allowed
 FROM rolling
 WHERE month_count=12 AND start_month=(end_month-interval '11 months')::date
