@@ -1,0 +1,37 @@
+name: Historical reference coverage 2026
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/financial_reference_2026.yml'
+permissions:
+  contents: read
+jobs:
+  extend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        series: [SGS11, SGS12, DGS3MO]
+    env:
+      SERIES: ${{ matrix.series }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Extend official rate history
+        run: |
+          python - <<'PY'
+          import os,json
+          from datetime import date
+          from modules.financial_reference_rates import collect
+          rows=collect(os.environ["SERIES"],date(2026,1,1),date(2026,12,13))
+          assert 220 <= len(rows) <= 255
+          for i in range(0,len(rows),50):
+              print("REFERENCE_TRANSFER",json.dumps(rows[i:i+50],separators=(",",":")))
+          print("REFERENCE_COMPLETE",len(rows))
+          PY
