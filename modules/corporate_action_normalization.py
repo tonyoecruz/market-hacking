@@ -103,3 +103,40 @@ def build_daily_factors(isin, closes, events, sessions, covered_sessions):
             else: raise ValueError("Unsupported event")
         result.append(DailyObservation(day,_number(closes[day]),cash,ratio,True,"BRL"))
     return daily_factors(result,days,"BRL")
+
+def persist_reviewed(engine, event, document_bytes):
+    """Explicit transactional write; fetch original candidate from the private DB.
+    An identical retry is accepted; conflicting evidence is rejected. No event
+    is published and no candidate is silently upgraded from a title alone.
+    """
+    from sqlalchemy import text
+    fields=("event_id","isin","event_type","ex_date","announced_on","payment_date",
+            "currency","cash_per_old_unit","new_units_per_old_unit","protocol",
+            "version","source_digest","document_digest","reviewed_at","publication_allowed")
+    types={"ex_date":"date","announced_on":"date","payment_date":"date",
+           "cash_per_old_unit":"numeric","new_units_per_old_unit":"numeric",
+           "reviewed_at":"timestamptz","publication_allowed":"boolean"}
+    def param(k):
+        return f"CAST(:{k} AS {types[k]})" if k in types else f":{k}"
+    with engine.begin() as c:
+        candidate=c.execute(text("""
+            SELECT protocol,version,source_digest,delivery_date,event_verified
+            FROM scope3_market_internal.cvm_ipe_event_candidates
+            WHERE protocol=:protocol AND version=:version AND source_digest=:source_digest
+            FOR SHARE
+        """),{k:event[k] for k in ("protocol","version","source_digest")}).mappings().one_or_none()
+        if candidate is None:
+            raise ValueError("Original CVM candidate not found")
+        normalized=normalize_reviewed(candidate,event,document_bytes)
+        inserted=c.execute(text(
+            "INSERT INTO scope3_market_internal.verified_corporate_actions ("+",".join(fields)+") "
+            "VALUES ("+",".join(param(k) for k in fields)+") ON CONFLICT (event_id) DO NOTHING"
+        ),normalized).rowcount
+        match=c.execute(text(
+            "SELECT count(*) FROM scope3_market_internal.verified_corporate_actions WHERE "+
+            " AND ".join(f"{k} IS NOT DISTINCT FROM {param(k)}" for k in fields)
+        ),normalized).scalar()
+        if match!=1:
+            raise ValueError("Conflicting reviewed corporate action")
+        return {"event_id":normalized["event_id"],"inserted":inserted==1,
+                "publication_allowed":False}
