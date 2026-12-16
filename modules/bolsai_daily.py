@@ -1,0 +1,188 @@
+"""Shared, owner-triggered Bolsai Free closing-price refresh."""
+import hashlib
+import json
+import logging
+import os
+import re
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+
+import requests
+from sqlalchemy import text
+
+logger = logging.getLogger(__name__)
+SCHEMA = "scope3_market_internal"
+BASE = "https://api.usebolsai.com/api/v1"
+KINDS = ("stocks", "fiis", "etfs")
+LIMIT = 200
+CYCLE_LIMIT = 100
+LOCK = 731029462
+LOCAL = ZoneInfo("America/Sao_Paulo")
+SYMBOL = re.compile(r"^[A-Z0-9]{4,12}$")
+
+def enabled():
+    return bool(os.getenv("BOLSAI_API_KEY", "").strip())
+
+def owner(user):
+    expected = os.getenv("BOLSAI_OWNER_USER_ID", "").strip()
+    return enabled() and bool(expected) and str(user.get("id")) == expected
+
+def parse_quote(payload, ticker, today):
+    if not isinstance(payload, dict) or payload.get("ticker") != ticker:
+        raise ValueError("quote identity mismatch")
+    day = date.fromisoformat(payload["trade_date"])
+    if day > today or day < today-timedelta(days=31):
+        raise ValueError("invalid or obsolete session")
+    if isinstance(payload["close"], bool):
+        raise ValueError("invalid close")
+    price = Decimal(str(payload["close"]))
+    if not price.is_finite() or not 0 < price < Decimal("10000000"):
+        raise ValueError("invalid close")
+    return day, price
+
+def choose_candidates(rows, priority, maximum):
+    """Prioritize holdings; rotate remaining coverage across asset types."""
+    by_kind = {k: [] for k in KINDS}
+    seen = set()
+    out = []
+    for kind, ticker in rows:
+        if kind not in KINDS or not SYMBOL.fullmatch(ticker) or ticker in seen:
+            continue
+        seen.add(ticker)
+        if ticker in priority:
+            out.append((kind, ticker))
+        else:
+            by_kind[kind].append((kind, ticker))
+    while len(out) < maximum and any(by_kind.values()):
+        for k in KINDS:
+            if by_kind[k] and len(out)<maximum:
+                out.append(by_kind[k].pop(0))
+    return out[:maximum]
+
+def reserve(engine, user_id, manual=False, now=None):
+    now = now or datetime.now(timezone.utc)
+    quota_day = now.astimezone(timezone.utc).date()
+    local_day = now.astimezone(LOCAL).date()
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK})
+        active = conn.execute(text(f"""SELECT id FROM {SCHEMA}.bolsai_cycles
+            WHERE status='RUNNING' AND started_at>:cutoff LIMIT 1"""),
+            {"cutoff":now-timedelta(minutes=30)}).scalar()
+        if active:
+            return {"status":"RUNNING","cycle_id":str(active)}
+        conn.execute(text(f"""UPDATE {SCHEMA}.bolsai_cycles SET status='FAILED',finished_at=:now
+            WHERE status='RUNNING' AND started_at<=:cutoff"""),
+            {"now":now,"cutoff":now-timedelta(minutes=30)})
+        used = conn.execute(text(f"SELECT coalesce(sum(reserved),0) FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day"),{"day":quota_day}).scalar_one()
+        if conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day AND status IN ('RATE_LIMIT','AUTH_ERROR'))"),{"day":quota_day}).scalar():
+            return {"status":"BLOCKED","remaining":0}
+        if not manual and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
+            return {"status":"CACHED","remaining":max(0,LIMIT-used)}
+        cap = min(CYCLE_LIMIT,LIMIT-used)
+        if cap <= 0:
+            return {"status":"BUDGET_EXHAUSTED","remaining":0}
+        priority=set(conn.execute(text("SELECT DISTINCT upper(trim(ticker)) FROM public.portfolio WHERE user_id=:uid"),{"uid":user_id}).scalars())
+        # Existing universe only; exclude symbols ambiguous across asset classes.
+        rows=conn.execute(text(f"""WITH universe AS (
+            SELECT 'stocks' AS kind,ticker FROM public.stocks WHERE market='BR'
+            UNION ALL SELECT 'fiis',ticker FROM public.fiis WHERE market='BR'
+            UNION ALL SELECT 'etfs',ticker FROM public.etfs WHERE market='BR'
+        ), unambiguous AS (SELECT ticker FROM universe GROUP BY ticker HAVING count(*)=1)
+        SELECT u.kind,u.ticker FROM universe u JOIN unambiguous a USING(ticker)
+        LEFT JOIN {SCHEMA}.bolsai_quote_cache q ON q.asset_type=u.kind AND q.ticker=u.ticker
+        ORDER BY q.fetched_at NULLS FIRST,u.ticker""")).all()
+        candidates=choose_candidates(rows,priority,cap)
+        if not candidates:
+            return {"status":"NO_CANDIDATES","remaining":LIMIT-used}
+        cycle_id=str(uuid.uuid4())
+        conn.execute(text(f"""INSERT INTO {SCHEMA}.bolsai_cycles
+            (id,quota_day,local_day,mode,started_at,reserved,status)
+            VALUES (CAST(:id AS uuid),:qd,:ld,:mode,:now,:n,'RUNNING')"""),
+            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"MANUAL" if manual else "AUTO","now":now,"n":len(candidates)})
+        return {"status":"ACCEPTED","cycle_id":cycle_id,"remaining":LIMIT-used-len(candidates),
+                "quota_day":quota_day,"candidates":candidates}
+
+def persist(engine, kind, ticker, day, price, digest, now):
+    if kind not in KINDS:
+        raise ValueError("invalid asset type")
+    # The provider gives a trading date, not an intraday quote timestamp.
+    as_of=datetime.combine(day,time.min,LOCAL)
+    with engine.begin() as conn:
+        r=conn.execute(text(f"""INSERT INTO {SCHEMA}.bolsai_quote_cache AS old
+            (asset_type,ticker,trade_date,close,fetched_at,source_digest)
+            VALUES(:kind,:ticker,:day,:price,:now,:digest)
+            ON CONFLICT(asset_type,ticker) DO UPDATE SET trade_date=EXCLUDED.trade_date,
+            close=EXCLUDED.close,fetched_at=EXCLUDED.fetched_at,source_digest=EXCLUDED.source_digest
+            WHERE old.trade_date<=EXCLUDED.trade_date AND old.fetched_at<=EXCLUDED.fetched_at
+            RETURNING ticker"""),{"kind":kind,"ticker":ticker,"day":day,"price":price,"now":now,"digest":digest}).scalar()
+        if not r:
+            return False
+        # Do not claim newly verified fundamentals or replace a newer price.
+        result=conn.execute(text(f"""UPDATE public.{kind} SET price=:price,
+            price_as_of=:as_of,price_fetched_at=:now,price_source='BOLSAI_DAILY_CLOSE'
+            WHERE market='BR' AND ticker=:ticker AND
+            (price_as_of IS NULL OR price_as_of<:as_of OR
+             (price_source='BOLSAI_DAILY_CLOSE' AND price_as_of=:as_of AND price_fetched_at<=:now))"""),
+            {"price":price,"as_of":as_of,"now":now,"ticker":ticker})
+        return result.rowcount==1
+
+def run(engine, reservation):
+    key=os.getenv("BOLSAI_API_KEY","").strip()
+    cycle=reservation["cycle_id"]
+    attempted=updated=0
+    coverage={k:{"attempted":0,"updated":0} for k in KINDS}
+    status="FAILED"
+    try:
+        with requests.Session() as session:
+            session.headers.update({"X-API-Key":key,"Accept":"application/json","User-Agent":"SCOPE3/1.0"})
+            for kind,ticker in reservation["candidates"]:
+                now=datetime.now(timezone.utc)
+                # Never spend a prior day's reservation in a new UTC quota window.
+                if now.date()!=reservation["quota_day"]:
+                    break
+                attempted+=1
+                coverage[kind]["attempted"]+=1
+                try:
+                    with session.get(f"{BASE}/stocks/{ticker}/quote",timeout=(3,7),allow_redirects=False,stream=True) as response:
+                        if response.status_code==429:
+                            status="RATE_LIMIT"
+                            break
+                        if response.status_code in (401,403):
+                            status="AUTH_ERROR"
+                            break
+                        if response.status_code!=200:
+                            continue
+                        raw=bytearray()
+                        for chunk in response.iter_content(16384):
+                            raw.extend(chunk)
+                            if len(raw)>262144:
+                                raise ValueError("oversized quote")
+                        day,price=parse_quote(json.loads(raw),ticker,now.astimezone(LOCAL).date())
+                        if persist(engine,kind,ticker,day,price,hashlib.sha256(raw).hexdigest(),now):
+                            updated+=1
+                            coverage[kind]["updated"]+=1
+                        remaining=response.headers.get("X-RateLimit-Remaining")
+                        if remaining is not None and remaining.isdigit() and int(remaining)==0:
+                            status="RATE_LIMIT"
+                            break
+                except (requests.RequestException,ValueError,KeyError,TypeError,InvalidOperation):
+                    continue
+        if status not in ("RATE_LIMIT","AUTH_ERROR"):
+            status="SUCCESS" if updated==len(reservation["candidates"]) else "PARTIAL" if updated else "FAILED"
+    except Exception:
+        logger.warning("Bolsai cycle failed",exc_info=False)
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f"""UPDATE {SCHEMA}.bolsai_cycles SET
+                finished_at=now(),attempted=:a,updated=:u,status=:s,coverage=CAST(:c AS jsonb)
+                WHERE id=CAST(:id AS uuid)"""),
+                {"a":attempted,"u":updated,"s":status,"c":json.dumps(coverage),"id":cycle})
+        logger.info("BOLSAI_CYCLE status=%s attempted=%d updated=%d coverage=%s",status,attempted,updated,coverage)
+
+def status(engine, cycle_id):
+    with engine.connect() as conn:
+        row=conn.execute(text(f"""SELECT status,reserved,attempted,updated,coverage
+            FROM {SCHEMA}.bolsai_cycles WHERE id=CAST(:id AS uuid)"""),{"id":str(uuid.UUID(cycle_id))}).mappings().first()
+    return dict(row) if row else {"status":"NOT_FOUND"}
