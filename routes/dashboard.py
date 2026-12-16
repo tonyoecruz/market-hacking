@@ -451,3 +451,16 @@ async def remove_from_wallet(
         raise HTTPException(status_code=400, detail=message)
     
     return {"success": True, "message": message}
+
+@router.get("/api/performance")
+def wallet_performance(wallet_ids: Optional[str]=None,user:dict=Depends(get_current_user_from_cookie)):
+    from database.db_manager import engine
+    from modules.wallet_performance import load
+    try:
+        ids={int(x) for x in wallet_ids.split(",")} if wallet_ids else None
+        return load(engine,user["id"],ids)
+    except ValueError:
+        raise HTTPException(400,"Filtro inválido") from None
+    except Exception:
+        logger.exception("Portfolio performance unavailable")
+        raise HTTPException(503,"Histórico indisponível") from None
