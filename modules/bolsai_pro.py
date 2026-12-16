@@ -105,6 +105,7 @@ def run_pro(engine,reservation):
     outcome=""
     coverage={k:{"attempted":0,"updated":0,"fundamentals":0,"dividends":0} for k in daily.KINDS}
     bulk={}
+    bulk_rows={}
     deadline=time.monotonic()+25*60
     def request(path,params=None):
         nonlocal counter,outcome
@@ -150,6 +151,7 @@ def run_pro(engine,reservation):
                 break
             for x in data:
                 seen.add(x["ticker"])
+                bulk_rows[(kind,x['ticker'])]=(x,sha)
             evidence(engine,"SCREENER_"+kind,str(offset),p,sha)
             offset+=len(data)
             if not data or offset>=p.get("total",offset):
@@ -181,7 +183,9 @@ def run_pro(engine,reservation):
             if months[-1]["liquidity_21_sessions"] is not None:
                 values["liquidezmediadiaria"]=Decimal(months[-1]["liquidity_21_sessions"])
             if kind!="etfs":
-                hit=request(("/fundamentals/" if kind=="stocks" else "/fiis/")+ticker)
+                hit=bulk_rows.get((kind,ticker)) if kind=="fiis" else None
+                if hit is None or not hit[0].get("reference_date") or num(hit[0].get("close_price"),True)!=close:
+                    hit=request(("/fundamentals/" if kind=="stocks" else "/fiis/")+ticker)
                 if hit:
                     p,sha=hit
                     evidence(engine,"CURRENT_FUNDAMENTALS",ticker,p,sha)
@@ -206,6 +210,15 @@ def run_pro(engine,reservation):
                     if kind!="etfs" and num(p.get("current_price"),True)==close and y is not None and 0<=y<=30:
                         values["dy"]=y/100
             update_metrics(engine,kind,ticker,day,close,values)
+            if kind in ("stocks","fiis"):
+                with engine.connect() as conn:
+                    existing=conn.execute(text(f"SELECT 1 FROM {SCHEMA}.bolsai_pro_evidence WHERE dataset='HISTORICAL_FUNDAMENTALS' AND ticker=:t AND fetched_at>now()-interval '30 days'"),{"t":ticker}).scalar()
+                if not existing:
+                    hit=request(("/fundamentals/" if kind=="stocks" else "/fiis/")+ticker+"/history",{"limit":24 if kind=="stocks" else 60})
+                    if hit:
+                        p,sha=hit
+                        if p.get("queried_ticker",p.get("ticker"))==ticker and isinstance(p.get("history"),list):
+                            evidence(engine,"HISTORICAL_FUNDAMENTALS",ticker,p,sha)
         except Exception as exc:
             daily.logger.warning("Bolsai Pro asset skipped %s %s",ticker,type(exc).__name__)
     try:
