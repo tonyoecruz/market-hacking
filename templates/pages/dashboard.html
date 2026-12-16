@@ -273,6 +273,9 @@
 
         <!-- Dashboard Content -->
         <div class="p-6 space-y-6" id="dashboard-content">
+{% set market_widget_kind = "dashboard" %}
+{% include "components/market_quote_widget.html" %}
+
 
             <!-- Empty State (hidden by default) -->
             <div id="empty-state" class="hidden">
