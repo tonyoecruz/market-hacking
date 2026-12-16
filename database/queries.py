@@ -590,7 +590,7 @@ def _lock_user(conn, uid):
     conn.execute(text("SELECT pg_advisory_xact_lock(573219, CAST(:uid AS integer))"), {"uid":uid})
 
 def _valid_name(name):
-    return isinstance(name,str) and 1<=len(name)<=60 and not any(ord(c)<32 or c in '<>&\\"\'' for c in name)
+    return isinstance(name,str) and 1<=len(name)<=60 and not any(ord(c)<32 or ord(c) in (34,38,39,60,62,92) for c in name)
 
 def _amount(value):
     n=Decimal(str(value))
