@@ -572,400 +572,151 @@ class UserQueries:
 # WALLET QUERIES
 # ============================================
 
+# Wallet access is server-side only. Every operation is scoped to the authenticated user.
+from sqlalchemy import text
+from decimal import Decimal, InvalidOperation
+from datetime import date
+from zoneinfo import ZoneInfo
+import re
+
+def _wallet_engine():
+    from .db_manager import engine
+    return engine
+
+def _today():
+    return datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+
+def _lock_user(conn, uid):
+    conn.execute(text("SELECT pg_advisory_xact_lock(573219, CAST(:uid AS integer))"), {"uid":uid})
+
+def _valid_name(name):
+    return isinstance(name,str) and 1<=len(name)<=60 and not any(ord(c)<32 or ord(c) in (34,38,39,60,62,92) for c in name)
+
+def _amount(value):
+    n=Decimal(str(value))
+    if not n.is_finite() or not 0<n<Decimal("1000000000000"):
+        raise ValueError("Valor inválido")
+    return n
+
+def _event(conn,wid,ticker,qty,kind,day=None):
+    conn.execute(text("""INSERT INTO scope3_market_internal.wallet_position_events
+        (wallet_id,ticker,effective_date,quantity,event_type) VALUES(:w,:t,:d,:q,:k)"""),
+        {"w":wid,"t":ticker,"d":day or _today(),"q":qty,"k":kind})
+
 class WalletQueries:
-    """Wallet-related database operations."""
+    @staticmethod
+    def get_wallets(user_id):
+        with _wallet_engine().begin() as conn:
+            _lock_user(conn,user_id)
+            conn.execute(text("""INSERT INTO public.wallets(user_id,name) VALUES(:uid,'Principal')
+                ON CONFLICT(user_id,name) DO NOTHING"""),{"uid":user_id})
+            return [dict(r) for r in conn.execute(text("""SELECT id,name,created_at FROM public.wallets
+                WHERE user_id=:uid ORDER BY (name='Principal') DESC,id"""),{"uid":user_id}).mappings()]
 
     @staticmethod
-    def get_wallets(
-        user_id: int
-    ) -> List[Dict[str, Any]]:
-
-        """Get all wallets for a user."""
-
+    def create_wallet(user_id,name):
+        name=name.strip()
+        if not _valid_name(name):
+            return False,"Nome inválido (até 60 caracteres)"
         try:
-
-            supabase = get_supabase_client()
-
-            result = (
-                supabase.table('wallets')
-                .select('*')
-                .eq('user_id', user_id)
-                .execute()
-            )
-
-            return result.data if result.data else []
-
-        except Exception as e:
-
-            print(f"Error getting wallets: {e}")
-
-            return []
-
+            with _wallet_engine().begin() as conn:
+                _lock_user(conn,user_id)
+                conn.execute(text("""INSERT INTO public.wallets(user_id,name) VALUES(:uid,:name)
+                    ON CONFLICT(user_id,name) DO NOTHING"""),{"uid":user_id,"name":name})
+            return True,"Carteira criada"
+        except Exception:
+            logger.exception("Wallet creation failed")
+            return False,"Não foi possível criar a carteira"
 
     @staticmethod
-    def create_wallet(
-        user_id: int,
-        name: str
-    ) -> tuple[bool, str]:
-
-        """Create a new wallet."""
-
+    def delete_wallet(user_id,wallet_id):
         try:
-
-            supabase = get_supabase_client()
-
-            result = supabase.table('wallets').insert({
-
-                'user_id': user_id,
-
-                'name': name,
-
-                'created_at': datetime.now(
-                    timezone.utc
-                ).isoformat()
-
-            }).execute()
-
-            return True, "Carteira criada com sucesso"
-
-        except Exception as e:
-
-            return False, (
-                f"Erro ao criar carteira: {str(e)}"
-            )
-
-
-    @staticmethod
-    def delete_wallet(
-        user_id: int,
-        wallet_id: int
-    ) -> tuple[bool, str]:
-
-        """Delete a wallet and all its assets."""
-
-        try:
-
-            supabase = get_supabase_client()
-
-            # Verify wallet ownership
-            wallet = (
-                supabase.table('wallets')
-                .select('id')
-                .eq('id', wallet_id)
-                .eq('user_id', user_id)
-                .execute()
-            )
-
-            if not wallet.data:
-
-                return False, "Carteira nao encontrada"
-
-            # Delete wallet assets
-            supabase.table('assets').delete().eq(
-                'wallet_id', wallet_id
-            ).execute()
-
-            # Delete wallet
-            supabase.table('wallets').delete().eq(
-                'id', wallet_id
-            ).eq(
-                'user_id', user_id
-            ).execute()
-
-            return True, "Carteira excluida com sucesso"
-
-        except Exception as e:
-
-            return False, (
-                f"Erro ao excluir carteira: {str(e)}"
-            )
-
-
-# ============================================
-# ASSET QUERIES
-# ============================================
+            with _wallet_engine().begin() as conn:
+                _lock_user(conn,user_id)
+                w=conn.execute(text("SELECT id,name FROM public.wallets WHERE id=:w AND user_id=:uid FOR UPDATE"),{"w":wallet_id,"uid":user_id}).mappings().first()
+                if not w or w["name"]=="Principal":
+                    return False,"Carteira Principal não pode ser excluída"
+                conn.execute(text("DELETE FROM public.assets WHERE wallet_id=:w"),{"w":wallet_id})
+                conn.execute(text("DELETE FROM public.wallets WHERE id=:w AND user_id=:uid"),{"w":wallet_id,"uid":user_id})
+            return True,"Carteira excluída"
+        except Exception:
+            logger.exception("Wallet deletion failed")
+            return False,"Não foi possível excluir a carteira"
 
 class AssetQueries:
-    """Asset-related database operations."""
+    @staticmethod
+    def get_portfolio(user_id,wallet_id=None):
+        with _wallet_engine().connect() as conn:
+            return [dict(r) for r in conn.execute(text("""SELECT a.id,a.wallet_id,a.ticker,a.quantity,a.avg_price,
+                a.created_at::text AS created_at,a.updated_at::text AS updated_at
+                FROM public.assets a JOIN public.wallets w ON w.id=a.wallet_id
+                WHERE w.user_id=:uid AND (CAST(:w AS integer) IS NULL OR a.wallet_id=:w)
+                ORDER BY a.wallet_id,a.ticker"""),{"uid":user_id,"w":wallet_id}).mappings()]
 
     @staticmethod
-    def get_portfolio(
-        user_id: int,
-        wallet_id: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
-
-        """Get user's portfolio."""
-
+    def add_to_wallet(user_id,ticker,quantity,price,wallet_id=None,metadata=None,purchase_date=None):
         try:
-
-            supabase = get_supabase_client()
-
-            query = supabase.table('assets').select(
-                '*, wallets!inner(user_id, name)'
-            ).eq(
-                'wallets.user_id', user_id
-            )
-
-            if wallet_id:
-
-                query = query.eq(
-                    'wallet_id', wallet_id
-                )
-
-            result = query.execute()
-
-            return result.data if result.data else []
-
-        except Exception as e:
-
-            print(f"Error getting portfolio: {e}")
-
-            return []
-
+            ticker=ticker.strip().upper()
+            if not re.fullmatch(r"[A-Z0-9.\-]{1,16}",ticker):
+                raise ValueError("Ticker inválido")
+            qty,price=_amount(quantity),_amount(price)
+            day=date.fromisoformat(purchase_date) if purchase_date else _today()
+            if day>_today():
+                raise ValueError("Data futura")
+            with _wallet_engine().begin() as conn:
+                _lock_user(conn,user_id)
+                if not wallet_id:
+                    conn.execute(text("INSERT INTO public.wallets(user_id,name) VALUES(:uid,'Principal') ON CONFLICT(user_id,name) DO NOTHING"),{"uid":user_id})
+                    wallet_id=conn.execute(text("SELECT id FROM public.wallets WHERE user_id=:uid AND name='Principal'"),{"uid":user_id}).scalar_one()
+                if not conn.execute(text("SELECT id FROM public.wallets WHERE id=:w AND user_id=:uid FOR UPDATE"),{"w":wallet_id,"uid":user_id}).scalar():
+                    return False,"Carteira não encontrada"
+                old=conn.execute(text("SELECT id,quantity,avg_price FROM public.assets WHERE wallet_id=:w AND ticker=:t FOR UPDATE"),{"w":wallet_id,"t":ticker}).mappings().first()
+                if old:
+                    newqty=old["quantity"]+qty
+                    avg=(old["quantity"]*old["avg_price"]+qty*price)/newqty
+                    conn.execute(text("UPDATE public.assets SET quantity=:q,avg_price=:p,updated_at=now() WHERE id=:id"),{"q":newqty,"p":avg,"id":old["id"]})
+                else:
+                    newqty=qty
+                    conn.execute(text("INSERT INTO public.assets(wallet_id,ticker,quantity,avg_price,created_at) VALUES(:w,:t,:q,:p,:d)"),{"w":wallet_id,"t":ticker,"q":qty,"p":price,"d":day})
+                # A position snapshot represents when the change was recorded. Backdated
+                # changes to existing positions cannot reconstruct prior holdings.
+                _event(conn,wallet_id,ticker,newqty,"BUY",_today() if old else day)
+            return True,f"{ticker} adicionado à carteira"
+        except (ValueError,InvalidOperation,TypeError):
+            return False,"Ticker, data, quantidade ou preço inválido"
+        except Exception:
+            logger.exception("Wallet asset addition failed")
+            return False,"Não foi possível adicionar o ativo"
 
     @staticmethod
-    def add_to_wallet(
-        user_id: int,
-        ticker: str,
-        quantity: float,
-        price: float,
-        wallet_id: int,
-        metadata: Dict[str, Any] = None
-    ) -> tuple[bool, str]:
-
-        """Add or update asset in wallet."""
-
-        try:
-
-            supabase = get_supabase_client()
-
-            # Verify wallet ownership before modification
-            wallet = (
-                supabase.table('wallets')
-                .select('id')
-                .eq('id', wallet_id)
-                .eq('user_id', user_id)
-                .execute()
-            )
-
-            if not wallet.data:
-                return False, "Carteira não encontrada"
-
-            ticker = ticker.strip().upper()
-
-            # Check existing asset
-            result = (
-                supabase.table('assets')
-                .select('*')
-                .eq('wallet_id', wallet_id)
-                .eq('ticker', ticker)
-                .execute()
-            )
-
-            if result.data:
-
-                existing = result.data[0]
-
-                old_qty = float(
-                    existing['quantity']
-                )
-
-                old_price = float(
-                    existing['avg_price']
-                )
-
-                new_qty = old_qty + quantity
-
-                if new_qty <= 0:
-
-                    return False, "Quantidade inválida"
-
-                new_avg_price = (
-
-                    (old_qty * old_price)
-                    + (quantity * price)
-
-                ) / new_qty
-
-                update_data = {
-
-                    'quantity': new_qty,
-
-                    'avg_price': new_avg_price,
-
-                    'updated_at': datetime.now(
-                        timezone.utc
-                    ).isoformat()
-
-                }
-
-                # Merge asset metadata
-                if metadata:
-
-                    existing_meta = (
-                        existing.get('metadata') or {}
-                    )
-
-                    if isinstance(existing_meta, str):
-
-                        try:
-
-                            existing_meta = json.loads(
-                                existing_meta
-                            )
-
-                        except Exception:
-
-                            existing_meta = {}
-
-                    if not isinstance(existing_meta, dict):
-
-                        existing_meta = {}
-
-                    existing_meta.update(metadata)
-
-                    update_data['metadata'] = existing_meta
-
-                supabase.table('assets').update(
-                    update_data
-                ).eq(
-                    'id', existing['id']
-                ).eq(
-                    'wallet_id', wallet_id
-                ).execute()
-
-                return True, (
-                    f"{ticker} atualizado na carteira"
-                )
-
-            else:
-
-                data = {
-
-                    'wallet_id': wallet_id,
-
-                    'ticker': ticker,
-
-                    'quantity': quantity,
-
-                    'avg_price': price,
-
-                    'created_at': datetime.now(
-                        timezone.utc
-                    ).isoformat(),
-
-                    'updated_at': datetime.now(
-                        timezone.utc
-                    ).isoformat()
-
-                }
-
-                if metadata:
-
-                    data['metadata'] = metadata
-
-                supabase.table('assets').insert(
-                    data
-                ).execute()
-
-                return True, (
-                    f"{ticker} adicionado à carteira"
-                )
-
-        except Exception as e:
-
-            return False, (
-                f"Erro ao adicionar ativo: {str(e)}"
-            )
-
+    def update_asset(user_id,ticker,quantity,price,wallet_id=None):
+        return AssetQueries._change(user_id,ticker,wallet_id,quantity,price,False)
 
     @staticmethod
-    def update_asset(
-        user_id: int,
-        ticker: str,
-        quantity: float,
-        price: float
-    ) -> tuple[bool, str]:
-
-        """Update asset in wallet."""
-
-        try:
-
-            supabase = get_supabase_client()
-
-            result = supabase.table('assets').select(
-                '*, wallets!inner(user_id)'
-            ).eq(
-                'wallets.user_id', user_id
-            ).eq(
-                'ticker', ticker
-            ).execute()
-
-            if not result.data:
-
-                return False, "Ativo não encontrado"
-
-            asset = result.data[0]
-
-            supabase.table('assets').update({
-
-                'quantity': quantity,
-
-                'avg_price': price,
-
-                'updated_at': datetime.now(
-                    timezone.utc
-                ).isoformat()
-
-            }).eq(
-                'id', asset['id']
-            ).execute()
-
-            return True, f"{ticker} atualizado"
-
-        except Exception as e:
-
-            return False, (
-                f"Erro ao atualizar ativo: {str(e)}"
-            )
-
+    def remove_asset(user_id,ticker,wallet_id=None):
+        return AssetQueries._change(user_id,ticker,wallet_id,None,None,True)
 
     @staticmethod
-    def remove_asset(
-        user_id: int,
-        ticker: str
-    ) -> tuple[bool, str]:
-
-        """Remove asset from wallet."""
-
+    def _change(user_id,ticker,wallet_id,quantity,price,remove):
         try:
-
-            supabase = get_supabase_client()
-
-            result = supabase.table('assets').select(
-                '*, wallets!inner(user_id)'
-            ).eq(
-                'wallets.user_id', user_id
-            ).eq(
-                'ticker', ticker
-            ).execute()
-
-            if not result.data:
-
-                return False, "Ativo não encontrado"
-
-            asset = result.data[0]
-
-            supabase.table('assets').delete().eq(
-                'id', asset['id']
-            ).execute()
-
-            return True, (
-                f"{ticker} removido da carteira"
-            )
-
-        except Exception as e:
-
-            return False, (
-                f"Erro ao remover ativo: {str(e)}"
-            )
+            with _wallet_engine().begin() as conn:
+                _lock_user(conn,user_id)
+                rows=conn.execute(text("""SELECT a.id,a.wallet_id FROM public.assets a JOIN public.wallets w ON w.id=a.wallet_id
+                    WHERE w.user_id=:uid AND a.ticker=:t AND (CAST(:w AS integer) IS NULL OR a.wallet_id=:w) FOR UPDATE OF a"""),
+                    {"uid":user_id,"t":ticker,"w":wallet_id}).mappings().all()
+                if len(rows)!=1:
+                    return False,"Selecione a carteira específica"
+                row=rows[0]
+                if remove:
+                    conn.execute(text("DELETE FROM public.assets WHERE id=:id"),{"id":row["id"]})
+                    _event(conn,row["wallet_id"],ticker,0,"REMOVE")
+                else:
+                    qty,p=_amount(quantity),_amount(price)
+                    conn.execute(text("UPDATE public.assets SET quantity=:q,avg_price=:p,updated_at=now() WHERE id=:id"),{"q":qty,"p":p,"id":row["id"]})
+                    _event(conn,row["wallet_id"],ticker,qty,"EDIT")
+            return True,"Ativo atualizado"
+        except (ValueError,InvalidOperation,TypeError):
+            return False,"Quantidade ou preço inválido"
+        except Exception:
+            logger.exception("Wallet asset change failed")
+            return False,"Não foi possível alterar o ativo"

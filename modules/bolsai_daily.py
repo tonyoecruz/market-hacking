@@ -97,7 +97,7 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
         cap = min(3 if validation else 60 if bootstrap else 1600 if pro else CYCLE_LIMIT, max(0,(limit-used-overhead)//cost))
         if cap <= 0:
             return {"status":"BUDGET_EXHAUSTED","remaining":0}
-        priority=set(conn.execute(text("SELECT DISTINCT upper(trim(ticker)) FROM public.portfolio WHERE user_id=:uid"),{"uid":user_id}).scalars())
+        priority=set(conn.execute(text("SELECT DISTINCT upper(trim(a.ticker)) FROM public.assets a JOIN public.wallets w ON w.id=a.wallet_id WHERE w.user_id=:uid"),{"uid":user_id}).scalars())
         # Existing universe only; exclude symbols ambiguous across asset classes.
         rows=conn.execute(text(f"""WITH universe AS (
             SELECT 'stocks' AS kind,ticker FROM public.stocks WHERE market='BR'
@@ -138,6 +138,9 @@ def persist(engine, kind, ticker, day, price, digest, now):
             close=EXCLUDED.close,fetched_at=EXCLUDED.fetched_at,source_digest=EXCLUDED.source_digest
             WHERE old.trade_date<=EXCLUDED.trade_date AND old.fetched_at<=EXCLUDED.fetched_at
             RETURNING ticker"""),{"kind":kind,"ticker":ticker,"day":day,"price":price,"now":now,"digest":digest}).scalar()
+        conn.execute(text(f"""INSERT INTO {SCHEMA}.wallet_price_history(ticker,trading_date,close,source_digest)
+            SELECT :ticker,:day,:price,:digest WHERE EXISTS(SELECT 1 FROM public.assets WHERE ticker=:ticker)
+            ON CONFLICT(ticker,trading_date) DO NOTHING"""),{"ticker":ticker,"day":day,"price":price,"digest":digest})
         if not r:
             return False
         # Do not claim newly verified fundamentals or replace a newer price.
@@ -150,6 +153,11 @@ def persist(engine, kind, ticker, day, price, digest, now):
         return result.rowcount==1
 
 def run(engine, reservation):
+    try:
+        from modules.wallet_performance import refresh_cdi
+        refresh_cdi(engine)
+    except Exception:
+        logger.warning('CDI refresh unavailable')
     if reservation.get('pro'):
         from modules.bolsai_pro import run_pro
         return run_pro(engine,reservation)

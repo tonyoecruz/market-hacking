@@ -172,6 +172,8 @@ def run_pro(engine,reservation):
                 return
             p,sha=hit
             day,close,months=history(p,ticker,today)
+            from modules.wallet_performance import import_held_history
+            import_held_history(engine,ticker,p,sha,today)
             evidence(engine,"MONTHLY_PRICE",ticker,{"ticker":ticker,"currency":"BRL","return_basis":"PROVIDER_ADJUSTED_TOTAL_RETURN",
                     "monthly":months},sha)
             if not daily.persist(engine,kind,ticker,day,close,sha,datetime.now(timezone.utc)):
