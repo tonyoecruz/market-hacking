@@ -71,7 +71,7 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
     now = now or datetime.now(timezone.utc)
     limit = quota_limit()
     pro = pro_enabled() and not validation
-    cost = 3 if pro else 1
+    cost = 4 if pro else 1
     overhead = 8 if pro else 0
     quota_day = now.astimezone(timezone.utc).date()
     local_day = now.astimezone(LOCAL).date()
@@ -111,6 +111,8 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
             samples={("stocks","PETR4"),("fiis","MXRF11"),("etfs","BOVA11")}
             candidates=[tuple(row) for row in rows if tuple(row) in samples][:cap]
         else:
+            if bootstrap:
+                priority.update({"PETR4","VALE3","ITUB4","WEGE3","BBAS3","BBDC4","ABEV3","MXRF11","HGLG11","KNRI11","BOVA11","IVVB11"})
             candidates=choose_candidates(rows,priority,cap)
         if not candidates:
             return {"status":"NO_CANDIDATES","remaining":limit-used}
