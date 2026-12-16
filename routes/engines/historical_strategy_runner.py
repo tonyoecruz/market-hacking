@@ -167,7 +167,7 @@ def reference_context(dates, rows, market, *, expected_sessions=None, series=Non
 def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version,
                    evidence_digest,benchmark_id,cost_bps=0,strategies=None,market='BR',
                    benchmark_currency=None,risk_free_currency=None,reference_rows=None,
-                   reference_series=None,reference_sessions=None):
+                   reference_series=None,reference_sessions=None,sec_annual_rows=None):
     """Compare only completed strategies; list blocked models and reasons.
     All frame metadata are upstream assertions and require independent review.
     No production publication. ETF Sharpe is explicitly a historical variant.
@@ -198,6 +198,18 @@ def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version
             benchmark_factors=references["factors"]
         elif benchmark_factors is None:
             raise IncompleteHistory("DGS3MO is not a realized return benchmark")
+    sec_summary=None
+    if sec_annual_rows is not None:
+        if market!='US' or kind!='etfs':
+            raise IncompleteHistory('SEC annual evidence is limited to US ETF research')
+        from modules.sec_trailing_return_adapter import attach_sec_evidence
+        rows=list(sec_annual_rows)
+        try:
+            frames={cutoff:attach_sec_evidence(frames[cutoff],rows,cutoff) for cutoff in dates}
+        except (ValueError,KeyError,TypeError) as exc:
+            raise IncompleteHistory('Invalid SEC annual evidence: '+str(exc)) from exc
+        sec_summary={cutoff.isoformat():sum(e is not None for e in frames[cutoff].sec_fund_reported_evidence)
+                     for cutoff in dates}
     spec=registry(kind)
     chosen=list(spec) if strategies is None else list(strategies)
     if not chosen or len(set(chosen))!=len(chosen) or not set(chosen).issubset(spec):
@@ -221,4 +233,4 @@ def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version
     return {"status":"RESEARCH_ONLY","publication_allowed":False,"kind":kind,
             "market":market,"currency":currency,"benchmark_id":benchmark_id,"evidence_digest":evidence_digest,
             "complete":not blocked and len(initial)==len(chosen),"ranking":ranking,
-            "dynamic":dynamic,"blocked":blocked,"notes":notes,"financial_references":references}
+            "dynamic":dynamic,"blocked":blocked,"notes":notes,"financial_references":references,"sec_fund_reported_coverage":sec_summary}
