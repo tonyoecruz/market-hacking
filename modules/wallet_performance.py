@@ -86,3 +86,17 @@ def load(engine,uid,wallet_ids=None):
                 for k in list(prices):
                     if k[0]==e["ticker"]:prices.pop(k)
         return series(events,prices,rates,names,selected)
+
+def refresh_cdi(engine):
+    from datetime import datetime,timedelta
+    from zoneinfo import ZoneInfo
+    from modules.financial_reference_rates import collect
+    today=datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    with engine.connect() as c:
+        last=c.execute(text(f"SELECT max(observation_date) FROM {SCHEMA}.financial_reference_rates WHERE series='SGS12'")).scalar()
+    start=max(today-timedelta(days=30),last+timedelta(days=1)) if last else today-timedelta(days=30)
+    if start>today:return
+    rows=collect("SGS12",start,today)
+    with engine.begin() as c:
+        c.execute(text(f"""INSERT INTO {SCHEMA}.financial_reference_rates(series,observation_date,value,unit,source_digest)
+            VALUES(:series,:observation_date,:value,:unit,:source_digest) ON CONFLICT DO NOTHING"""),rows)
