@@ -1027,6 +1027,62 @@
         }
     }
 
+    let marketRefreshBusy = false;
+    async function refreshGlobalMarket(manual) {
+        if (marketRefreshBusy) return;
+        const button = document.getElementById('global-market-refresh');
+        const label = document.getElementById('global-market-status');
+        marketRefreshBusy = true;
+        button.disabled = true;
+        if (manual) label.textContent = 'Atualizando cotações brasileiras...';
+        try {
+            const response = await fetch('/api/market/daily-refresh?manual=' + String(manual), {
+                method: 'POST', credentials: 'same-origin'
+            });
+            if (!response.ok) throw new Error('Refresh indisponível');
+            let data = await response.json();
+            if (data.status === 'DISABLED') {
+                if (manual) await loadAnalytics();
+                label.textContent = 'Atualização de mercado indisponível.';
+                return;
+            }
+            if (data.cycle_id) {
+                label.textContent = 'Atualizando ações, FIIs e ETFs brasileiros...';
+                for (let i=0; i<180; i++) {
+                    await new Promise(resolve => setTimeout(resolve, 5000));
+                    const check = await fetch('/api/market/daily-refresh/' + encodeURIComponent(data.cycle_id), {cache:'no-store',credentials:'same-origin'});
+                    if (!check.ok) throw new Error('Status indisponível');
+                    const next = await check.json();
+                    if (next.status === 'RUNNING') continue;
+                    data = next;
+                    break;
+                }
+            }
+            const messages = {
+                CACHED: 'Cache compartilhado — atualização diária já iniciada.',
+                BUDGET_EXHAUSTED: 'Franquia diária reservada. Usando cache.',
+                BLOCKED: 'API suspensa até a próxima janela de franquia.',
+                RATE_LIMIT: 'Limite da API atingido. Usando cache.',
+                AUTH_ERROR: 'Credencial recusada pela API.',
+                NO_CANDIDATES: 'Nenhum ativo brasileiro elegível.',
+                FAILED: 'Nenhuma cotação atualizada. Usando cache.',
+                RUNNING: 'Atualização ainda em execução. Consulte novamente.',
+                ACCEPTED: 'Atualização ainda em execução. Consulte novamente.',
+                SUCCESS: 'Cotações brasileiras atualizadas.',
+                PARTIAL: 'Atualização parcial de cotações brasileiras.'
+            };
+            label.textContent = (messages[data.status] || 'Status indisponível.') +
+                (typeof data.updated === 'number' ? ' ' + data.updated + ' ativos gravados.' : '') +
+                (typeof data.remaining === 'number' ? ' ' + data.remaining + ' chamadas disponíveis na reserva local.' : '');
+            if (manual || ['SUCCESS','PARTIAL','RATE_LIMIT'].includes(data.status)) await loadAnalytics();
+        } catch (_) {
+            label.textContent = 'Falha na atualização. Dados anteriores preservados.';
+        } finally {
+            marketRefreshBusy = false;
+            button.disabled = false;
+        }
+    }
+
     // ===================== INIT =====================
     window.addEventListener('DOMContentLoaded', () => {
         loadAnalytics();
@@ -1100,4 +1156,3 @@
     }
 </script>
 {% endblock %}
-{% block bolsai_unused %}{% endblock %}
