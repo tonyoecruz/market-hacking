@@ -4,7 +4,7 @@ from datetime import date
 from urllib.request import Request,urlopen
 
 BASE="https://www.sec.gov/files/investment/data/other/investment-company-series-class-information/"
-RELEASES={2025:date(2025,6,2)}
+RELEASES={2023:date(2023,6,8),2024:date(2024,6,5),2025:date(2025,6,2),2026:date(2026,6,1)}
 MAX_BYTES=32*1024*1024
 
 def download(year,agent):
@@ -29,7 +29,7 @@ def parse_snapshot(raw,year):
         for n in names:
             if n in headers:return headers[n]
         raise ValueError("Missing official column "+str(names))
-    s=col("seriesid");c=col("classid","classcontractid");t=col("classtickersymbol","classcontracttickersymbol","tickersymbol")
+    s=col("seriesid");c=col("classid","classcontractid");t=col("classticker","classtickersymbol","classcontracttickersymbol","tickersymbol")
     found={}
     conflicts=set()
     for r in reader:
