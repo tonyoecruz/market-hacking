@@ -100,3 +100,18 @@ def refresh_cdi(engine):
     with engine.begin() as c:
         c.execute(text(f"""INSERT INTO {SCHEMA}.financial_reference_rates(series,observation_date,value,unit,source_digest)
             VALUES(:series,:observation_date,:value,:unit,:source_digest) ON CONFLICT DO NOTHING"""),rows)
+
+def import_held_history(engine,ticker,payload,digest,today):
+    with engine.begin() as c:
+        first=c.execute(text(f"SELECT min(effective_date) FROM {SCHEMA}.wallet_position_events WHERE ticker=:t AND quantity>0"),{"t":ticker}).scalar()
+        if not first:return
+        rows=[]
+        for row in payload.get("prices",[]):
+            d=date.fromisoformat(row["trade_date"])
+            if first<=d<=today:
+                p=Decimal(str(row["close"]))
+                if p.is_finite() and p>0:
+                    rows.append({"t":ticker,"d":d,"p":p,"sha":digest})
+        if rows:
+            c.execute(text(f"""INSERT INTO {SCHEMA}.wallet_price_history(ticker,trading_date,close,source_digest)
+                VALUES(:t,:d,:p,:sha) ON CONFLICT(ticker,trading_date) DO NOTHING"""),rows)
