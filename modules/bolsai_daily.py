@@ -18,6 +18,12 @@ BASE = "https://api.usebolsai.com/api/v1"
 KINDS = ("stocks", "fiis", "etfs")
 LIMIT = 200
 CYCLE_LIMIT = 100
+
+def pro_enabled():
+    return os.getenv('BOLSAI_PLAN','FREE').upper() == 'PRO'
+
+def quota_limit():
+    return 10000 if pro_enabled() else LIMIT
 LOCK = 731029462
 LOCAL = ZoneInfo("America/Sao_Paulo")
 SYMBOL = re.compile(r"^[A-Z0-9]{4,12}$")
@@ -61,8 +67,12 @@ def choose_candidates(rows, priority, maximum):
                 out.append(by_kind[k].pop(0))
     return out[:maximum]
 
-def reserve(engine, user_id, manual=False, now=None, validation=False):
+def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap=False):
     now = now or datetime.now(timezone.utc)
+    limit = quota_limit()
+    pro = pro_enabled() and not validation
+    cost = 3 if pro else 1
+    overhead = 8 if pro else 0
     quota_day = now.astimezone(timezone.utc).date()
     local_day = now.astimezone(LOCAL).date()
     with engine.begin() as conn:
@@ -78,11 +88,13 @@ def reserve(engine, user_id, manual=False, now=None, validation=False):
         used = conn.execute(text(f"SELECT coalesce(sum(reserved),0) FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day"),{"day":quota_day}).scalar_one()
         if conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day AND status IN ('RATE_LIMIT','AUTH_ERROR'))"),{"day":quota_day}).scalar():
             return {"status":"BLOCKED","remaining":0}
+        if bootstrap and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='PRO_BOOTSTRAP')")).scalar():
+            return {"status":"CACHED"}
         if validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='VALIDATION')")).scalar():
-            return {"status":"CACHED","remaining":max(0,LIMIT-used)}
-        if not manual and not validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
-            return {"status":"CACHED","remaining":max(0,LIMIT-used)}
-        cap = min(3 if validation else CYCLE_LIMIT,LIMIT-used)
+            return {"status":"CACHED","remaining":max(0,limit-used)}
+        if not manual and not validation and not bootstrap and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
+            return {"status":"CACHED","remaining":max(0,limit-used)}
+        cap = min(3 if validation else 60 if bootstrap else 1600 if pro else CYCLE_LIMIT, max(0,(limit-used-overhead)//cost))
         if cap <= 0:
             return {"status":"BUDGET_EXHAUSTED","remaining":0}
         priority=set(conn.execute(text("SELECT DISTINCT upper(trim(ticker)) FROM public.portfolio WHERE user_id=:uid"),{"uid":user_id}).scalars())
@@ -101,13 +113,14 @@ def reserve(engine, user_id, manual=False, now=None, validation=False):
         else:
             candidates=choose_candidates(rows,priority,cap)
         if not candidates:
-            return {"status":"NO_CANDIDATES","remaining":LIMIT-used}
+            return {"status":"NO_CANDIDATES","remaining":limit-used}
+        reserved=len(candidates)*cost+overhead
         cycle_id=str(uuid.uuid4())
         conn.execute(text(f"""INSERT INTO {SCHEMA}.bolsai_cycles
             (id,quota_day,local_day,mode,started_at,reserved,status)
             VALUES (CAST(:id AS uuid),:qd,:ld,:mode,:now,:n,'RUNNING')"""),
-            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"VALIDATION" if validation else "MANUAL" if manual else "AUTO","now":now,"n":len(candidates)})
-        return {"status":"ACCEPTED","cycle_id":cycle_id,"remaining":LIMIT-used-len(candidates),
+            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"PRO_BOOTSTRAP" if bootstrap else "VALIDATION" if validation else "MANUAL" if manual else "AUTO","now":now,"n":reserved})
+        return {"status":"ACCEPTED","cycle_id":cycle_id,"remaining":limit-used-reserved,"pro":pro,"reserved":reserved,
                 "quota_day":quota_day,"candidates":candidates}
 
 def persist(engine, kind, ticker, day, price, digest, now):
@@ -135,6 +148,9 @@ def persist(engine, kind, ticker, day, price, digest, now):
         return result.rowcount==1
 
 def run(engine, reservation):
+    if reservation.get('pro'):
+        from modules.bolsai_pro import run_pro
+        return run_pro(engine,reservation)
     key=os.getenv("BOLSAI_API_KEY","").strip()
     cycle=reservation["cycle_id"]
     attempted=updated=0
@@ -202,3 +218,12 @@ def validate_once(engine):
     reservation=reserve(engine,int(user_id),validation=True)
     if reservation["status"]=="ACCEPTED":
         run(engine,reservation)
+
+def bootstrap_pro_once(engine):
+    if not enabled() or not pro_enabled() or os.getenv("BOLSAI_PRO_BOOTSTRAP","").lower()!="true":
+        return
+    user_id=os.getenv("BOLSAI_OWNER_USER_ID","").strip()
+    if user_id.isdigit():
+        reservation=reserve(engine,int(user_id),bootstrap=True)
+        if reservation["status"]=="ACCEPTED":
+            run(engine,reservation)
