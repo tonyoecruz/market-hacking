@@ -95,7 +95,7 @@ def start_scheduler():
     interval_minutes = _get_update_interval_minutes()
     
     # Market master switch does not disable unrelated existing maintenance jobs.
-    if collectors_enabled():
+    if collectors_enabled() and not os.getenv('BOLSAI_API_KEY','').strip():
         scheduler.add_job(
             update_all_data,
             trigger=IntervalTrigger(minutes=interval_minutes),
@@ -141,7 +141,7 @@ def start_scheduler():
     logger.info(f"✅ Scheduler started - Updates every {interval_minutes} minute(s)")
     
     # Avoid duplicate ingestion during overlapping deploys; first cycle is periodic.
-    if collectors_enabled() and flag("SCOPE3_INITIAL_UPDATE_ENABLED"):
+    if collectors_enabled() and not os.getenv("BOLSAI_API_KEY","").strip() and flag("SCOPE3_INITIAL_UPDATE_ENABLED"):
         scheduler.add_job(update_all_data,id='initial_update',name='Initial Data Update',
                           replace_existing=True,max_instances=1,misfire_grace_time=300)
     
