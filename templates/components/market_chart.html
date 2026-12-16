@@ -14,7 +14,7 @@
   <details>
     <summary class="cursor-pointer text-white font-semibold">Consultar cotações e gráficos de mercado — Brasil e EUA</summary>
     <p class="text-sm text-gray-400 mt-2">Fonte externa: TradingView. Pesquise o ticker no gráfico (BMFBOVESPA para Brasil, NASDAQ, NYSE ou outra bolsa para EUA). A B3 tem atraso de 15 minutos; outros mercados variam conforme a bolsa. Não são cotações em tempo real garantido e não alimentam os rankings do SCOPE3.</p>
-    <iframe title="Consulta de mercado TradingView" loading="lazy" sandbox="allow-scripts allow-popups" referrerpolicy="no-referrer" class="w-full rounded-lg mt-3" style="height:500px;border:0" srcdoc="{{ chart_doc|e }}"></iframe>
+    <iframe title="Consulta de mercado TradingView" loading="lazy" sandbox="allow-scripts allow-popups" referrerpolicy="no-referrer" class="w-full rounded-lg mt-3" style="height:500px;border:0" srcdoc="{{ chart_doc|forceescape }}"></iframe>
     <a class="text-primary text-sm" href="https://br.tradingview.com/markets/" target="_blank" rel="noopener noreferrer">Abrir a consulta diretamente no TradingView</a>
   </details>
 </section>
