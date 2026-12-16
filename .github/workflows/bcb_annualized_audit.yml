@@ -1,0 +1,45 @@
+name: BCB independent annualized audit
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'modules/financial_reference_rates.py'
+      - '.github/workflows/bcb_annualized_audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2025, 2026]
+        pair: ['11:1178','12:4389']
+    env:
+      YEAR: ${{ matrix.year }}
+      PAIR: ${{ matrix.pair }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python - <<'PY'
+          import os,json
+          from datetime import date
+          from modules.financial_reference_rates import collect,audit_annualized
+          y=int(os.environ["YEAR"])
+          d,a=("SGS"+x for x in os.environ["PAIR"].split(":"))
+          start=date(y,1,1)
+          end=date(y,12,31 if y==2025 else 13)
+          daily=collect(d,start,end)
+          annual=collect(a,start,end)
+          result=audit_annualized(daily,annual)
+          for i in range(0,len(annual),50):
+              print("ANNUAL_TRANSFER",json.dumps(annual[i:i+50],separators=(",",":")))
+          print("AUDIT_COMPLETE",json.dumps(result))
+          assert result["count"]>=220 and result["mismatches"]==0
+          PY
