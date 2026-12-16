@@ -168,6 +168,7 @@ async def get_analytics(
             "ticker": ticker,
             "classe": classe,
             "wallet_name": wname,
+            "wallet_id": wid,
             "quantity": qty,
             "avg_price": round(avg_price, 2),
             "current_price": round(current_price, 2),
@@ -262,11 +263,7 @@ async def get_analytics(
             "num_ativos": len(assets_detail),
         },
         "wallets": [{"id": w["id"], "name": w["name"]} for w in wallets],
-        "evolucao_patrimonial": {
-            "labels": evolucao_labels,
-            "aporte_acumulado": evolucao_aporte,
-            "valor_atual_acumulado": evolucao_valor,
-        },
+        "evolucao_patrimonial": {"labels": [], "aporte_acumulado": [], "valor_atual_acumulado": []},
         "comparativo_carteiras": {
             "labels": wallet_names,
             "investido": comp_investido,
@@ -347,7 +344,7 @@ async def add_to_wallet(
     ticker: str = Form(...),
     quantity: float = Form(...),
     price: float = Form(...),
-    wallet_id: int = Form(default=1),
+    wallet_id: Optional[int] = Form(default=None),
     user: dict = Depends(get_current_user_from_cookie)
 ):
     """
@@ -377,8 +374,8 @@ async def add_to_wallet_json(
     ticker = body.get("ticker", "").upper().strip()
     quantity = float(body.get("quantity", 1))
     price = float(body.get("price", 0))
-    wallet_id = int(body.get("wallet_id", 1))
-    purchase_date = body.get("date", "")  # Future use: purchase date
+    wallet_id = int(body["wallet_id"]) if body.get("wallet_id") else None
+    purchase_date = body.get("date", "")
 
     if not ticker or price <= 0:
         raise HTTPException(status_code=400, detail="Ticker e preço são obrigatórios")
@@ -388,7 +385,8 @@ async def add_to_wallet_json(
         ticker=ticker,
         quantity=quantity,
         price=price,
-        wallet_id=wallet_id
+        wallet_id=wallet_id,
+        purchase_date=purchase_date
     )
 
     if not success:
@@ -402,6 +400,7 @@ async def edit_wallet_asset(
     ticker: str = Form(...),
     quantity: float = Form(...),
     price: float = Form(...),
+    wallet_id: Optional[int] = Form(default=None),
     user: dict = Depends(get_current_user_from_cookie)
 ):
     """
@@ -411,7 +410,8 @@ async def edit_wallet_asset(
         user_id=user["id"],
         ticker=ticker.upper().strip(),
         quantity=quantity,
-        price=price
+        price=price,
+        wallet_id=wallet_id
     )
     
     if not success:
@@ -435,6 +435,7 @@ async def delete_wallet_api(
 @router.delete("/api/wallet/remove/{ticker}")
 async def remove_from_wallet(
     ticker: str,
+    wallet_id: Optional[int] = None,
     user: dict = Depends(get_current_user_from_cookie)
 ):
     """
@@ -442,7 +443,8 @@ async def remove_from_wallet(
     """
     success, message = AssetQueries.remove_asset(
         user_id=user["id"],
-        ticker=ticker.upper().strip()
+        ticker=ticker.upper().strip(),
+        wallet_id=wallet_id
     )
     
     if not success:
