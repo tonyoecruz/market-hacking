@@ -5,6 +5,7 @@ does not authenticate vendor rights, fetch data, or publish performance.
 No live tables, current prices, automatic filling or future values.
 """
 from datetime import date
+from modules.financial_reference_rates import compound_bcb
 import re
 import numpy as np
 import pandas as pd
@@ -116,9 +117,57 @@ def run_model(d,mode,key):
         raise IncompleteHistory("Invalid ranked identities")
     return ids,notes
 
+def reference_context(dates, rows, market, *, expected_sessions=None, series=None):
+    """BR compounded cash benchmark or US prior-day annual yield evidence."""
+    from decimal import Decimal
+    if market not in ("BR","US") or len(dates)!=13 or any(a>=b for a,b in zip(dates,dates[1:])):
+        raise IncompleteHistory("Invalid reference calendar")
+    allowed=("SGS11","SGS12") if market=="BR" else ("DGS3MO",)
+    selected=series or allowed[0]
+    if selected not in allowed:
+        raise IncompleteHistory("Reference market mismatch")
+    indexed={}
+    for row in rows:
+        if row["series"]!=selected:
+            continue
+        day=date.fromisoformat(row["observation_date"])
+        unit="percent_daily" if market=="BR" else "percent_annual"
+        value=Decimal(str(row["value"]))
+        if day in indexed or row["unit"]!=unit or not value.is_finite() or not -100<value<=100 or not re.fullmatch("[0-9a-f]{64}",row["source_digest"]):
+            raise IncompleteHistory("Invalid or duplicate reference evidence")
+        indexed[day]=row
+    if market=="US":
+        prior=[]
+        for cutoff in dates:
+            candidates=[d for d in indexed if d<cutoff and (cutoff-d).days<=7]
+            if not candidates:
+                raise IncompleteHistory("Missing recent DGS3MO observation")
+            row=indexed[max(candidates)]
+            prior.append({"cutoff":cutoff.isoformat(),"observation_date":row["observation_date"],
+                          "annual_yield_percent":str(row["value"]),"source_digest":row["source_digest"]})
+        return {"series":selected,"kind":"annual_yield_only","observations":prior}
+    if expected_sessions is None:
+        raise IncompleteHistory("Independent BCB business-day calendar required")
+    sessions=list(expected_sessions)
+    if any(type(d) is not date for d in sessions) or len(set(sessions))!=len(sessions):
+        raise IncompleteHistory("Invalid reference sessions")
+    expected={d for d in sessions if dates[0]<d<=dates[-1]}
+    observed={d for d in indexed if dates[0]<d<=dates[-1]}
+    if expected!=observed:
+        raise IncompleteHistory("Incomplete or unexpected BCB daily observations")
+    factors=[]
+    for a,b in zip(dates,dates[1:]):
+        days=sorted(d for d in expected if a<d<=b)
+        if not days:
+            raise IncompleteHistory("Empty monthly reference interval")
+        factors.append(float(1+compound_bcb([indexed[d] for d in days])))
+    return {"series":selected,"kind":"gross_compounded_cash","factors":factors,
+            "source_digests":sorted({indexed[d]["source_digest"] for d in expected})}
+
 def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version,
                    evidence_digest,benchmark_id,cost_bps=0,strategies=None,market='BR',
-                   benchmark_currency=None,risk_free_currency=None):
+                   benchmark_currency=None,risk_free_currency=None,reference_rows=None,
+                   reference_series=None,reference_sessions=None):
     """Compare only completed strategies; list blocked models and reasons.
     All frame metadata are upstream assertions and require independent review.
     No production publication. ETF Sharpe is explicitly a historical variant.
@@ -138,6 +187,17 @@ def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version
         raise IncompleteHistory("US benchmark and risk-free currency must be USD")
     if any(v is not None and v!=currency for v in (benchmark_currency,risk_free_currency)):
         raise IncompleteHistory("Historical reference currency mismatch")
+    references=None
+    if reference_rows is not None:
+        references=reference_context(dates,reference_rows,market,expected_sessions=reference_sessions,series=reference_series)
+        if references["kind"]=="gross_compounded_cash":
+            if benchmark_factors is not None:
+                raise IncompleteHistory("Do not mix supplied and derived benchmarks")
+            if benchmark_id!=references["series"]:
+                raise IncompleteHistory("Benchmark identity does not match BCB series")
+            benchmark_factors=references["factors"]
+        elif benchmark_factors is None:
+            raise IncompleteHistory("DGS3MO is not a realized return benchmark")
     spec=registry(kind)
     chosen=list(spec) if strategies is None else list(strategies)
     if not chosen or len(set(chosen))!=len(chosen) or not set(chosen).issubset(spec):
@@ -161,4 +221,4 @@ def run_comparison(kind,dates,frames,monthly_factors,benchmark_factors,*,version
     return {"status":"RESEARCH_ONLY","publication_allowed":False,"kind":kind,
             "market":market,"currency":currency,"benchmark_id":benchmark_id,"evidence_digest":evidence_digest,
             "complete":not blocked and len(initial)==len(chosen),"ranking":ranking,
-            "dynamic":dynamic,"blocked":blocked,"notes":notes}
+            "dynamic":dynamic,"blocked":blocked,"notes":notes,"financial_references":references}
