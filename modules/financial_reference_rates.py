@@ -8,7 +8,7 @@ from decimal import Decimal
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-UNITS = {"SGS11": "percent_daily", "SGS12": "percent_daily", "DGS3MO": "percent_annual"}
+UNITS = {"SGS11": "percent_daily", "SGS12": "percent_daily", "DGS3MO": "percent_annual", "SGS1178": "percent_annual", "SGS4389": "percent_annual"}
 MAX_BYTES = 8 * 1024 * 1024
 
 def parse(raw, series, start, end):
@@ -65,3 +65,31 @@ def compound_bcb(rows):
             raise ValueError("Incompatible reference series")
         factor *= 1 + Decimal(row["value"])/100
     return factor - 1
+
+def audit_annualized(daily, annual):
+    """Compare BCB daily percent with official annualized base-252 percent.
+    Annual values rounded to two decimals; allow 0.006 percentage point.
+    """
+    pairs={"SGS11":"SGS1178","SGS12":"SGS4389"}
+    if not daily or not annual:
+        raise ValueError("Empty cross-check")
+    series=daily[0]["series"]
+    if series not in pairs:
+        raise ValueError("Invalid daily series")
+    def index(rows, code):
+        result={}
+        for r in rows:
+            day=r["observation_date"]
+            if r["series"]!=code or r["unit"]!=UNITS[code] or day in result:
+                raise ValueError("Invalid cross-check identity")
+            result[day]=Decimal(r["value"])
+        return result
+    d=index(daily,series)
+    a=index(annual,pairs[series])
+    common=sorted(d.keys() & a.keys())
+    if set(d)!=set(a):
+        raise ValueError("Annualized calendar mismatch")
+    errors=[abs(((1+d[k]/100)**252-1)*100-a[k]) for k in common]
+    return dict(series=series,annual_series=pairs[series],count=len(common),
+                mismatches=sum(e>Decimal("0.006") for e in errors),
+                max_error_pp=str(max(errors)))
