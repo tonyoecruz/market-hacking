@@ -57,7 +57,9 @@ def summarize(rows, models=MODELS, limitations=LIMITATIONS):
 
 def load(engine):
     with engine.begin() as conn:
-        conn.execute(text("SET LOCAL statement_timeout = '20s'"))
+        conn.execute(text("SET LOCAL statement_timeout = '25s'"))
+        conn.execute(text("SET LOCAL jit = off"))
+        conn.execute(text("SET LOCAL enable_nestloop = off"))
         rows=conn.execute(text(SQL.read_text(encoding="utf-8"))).mappings().all()
     result=summarize(rows)
     result['blocked'].update(renda_constante='Vacância histórica não verificada.',qualidade_premium='Vacância e número histórico de imóveis não verificados.')
