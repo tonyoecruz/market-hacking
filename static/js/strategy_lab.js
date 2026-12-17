@@ -12,11 +12,11 @@ document.addEventListener("DOMContentLoaded",()=>{
    if(d.bolsai_history_cycle){const c=d.bolsai_history_cycle;out.textContent+="\nCarga histórica: "+c.status+" — "+c.updated+" ativos atualizados, "+c.attempted+" requisições.";}
    if(d.research_evidence){const e=d.research_evidence,s=e.snapshots;const last=s[s.length-1];out.textContent+="\n\nPesquisa CVM validada em CI (não persistida): "+s.length+"/13 fotografias mensais. Última data: "+last.cutoff+". Entidades: "+(last.entities??last.companies)+". Execução: "+e.run_id+". Não equivale ao universo negociável.";}
    if(Array.isArray(d.persisted_history)){for(const b of d.persisted_history){out.textContent+="\n\nSupabase — "+(b.kind==="cdi"?"CDI oficial (referência de renda fixa)":b.kind==="fiis"?"Histórico contábil FII":b.kind)+": "+b.actual_rows+" registros; "+b.periods+" datas; "+b.first_date+" a "+b.last_date+"."+ (b.kind==="fiis"?" VP/cotas reconciliados: "+b.validated_book_values+".":"");}}
-   if(btn.dataset.kind==="fiis"){
-    const experimental=await fetch("/api/strategy-lab/exploratory/fiis",{credentials:"same-origin",cache:"no-store"});
+   if(["fiis","stocks"].includes(btn.dataset.kind)){
+    const experimental=await fetch("/api/strategy-lab/exploratory/"+encodeURIComponent(btn.dataset.kind),{credentials:"same-origin",cache:"no-store"});
     if(experimental.ok){
      const x=await experimental.json();
-     const labels={bazin_fii:"Bazin",desconto_patrimonial:"Desconto Patrimonial",magic_fii:"Magic Formula"};
+     const labels={bazin_fii:"Bazin",desconto_patrimonial:"Desconto Patrimonial",magic_fii:"Magic Formula","planilha:graham":"Graham (planilha)","planilha:greenblatt":"Greenblatt (planilha)","planilha:magic":"Magic Formula (planilha)","teorico:graham":"Graham (teórico)","teorico:greenblatt":"Greenblatt (teórico)","teorico:bazin":"Bazin (teórico)","teorico:dividendos":"Dividendos","teorico:gordon":"Gordon","teorico:rentabilidade":"Rentabilidade","teorico:small_caps":"Small Caps","teorico:valor":"Valor"};
      const fmt=v=>v==null?"Incompleto":Number(v).toFixed(2)+"%";
      out.textContent+="\n\nCOMPARAÇÃO EXPERIMENTAL PRIVADA — 12 meses (não homologada como retorno total)\n";
      for(const r of x.results){
@@ -25,7 +25,7 @@ document.addEventListener("DOMContentLoaded",()=>{
      }
      for(const [model,reason] of Object.entries(x.blocked))out.textContent+=(labels[model]||model)+": "+reason+"\n";
      out.textContent+="Limitações: "+x.limitations.join(" ");
-    }
+    }else{out.textContent+="\nComparação experimental indisponível nesta consulta.";}
    }
    if(d.etf_retrospective){const x=d.etf_retrospective;out.textContent+="\n\nCVM FIIM — "+x.records+" observações contábeis retrospectivas; "+x.periods+" competências; "+x.entities+" entidades. Data de entrega/versão não comprovadas: fora do backtest.";}
   }catch(_){out.textContent="Auditoria indisponível. Nenhum resultado histórico foi calculado.";}
