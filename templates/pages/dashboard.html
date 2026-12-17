@@ -320,7 +320,7 @@
 
                 <!-- KPI Cards -->
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <!-- Patrimonio Total -->
+                    <!-- Patrimônio (cotações confirmadas) -->
                     <div class="kpi-card rounded-xl p-5 animate-fade-in" style="animation-delay: 0ms">
                         <div class="flex items-center justify-between mb-3">
                             <div class="kpi-icon bg-green-500/10 text-green-400">
@@ -348,7 +348,7 @@
                         </div>
                         <p id="kpi-rentabilidade" class="text-2xl font-bold text-white"><span
                                 class="skeleton inline-block w-24 h-7">&nbsp;</span></p>
-                        <p class="text-xs text-gray-500 mt-1">Rentabilidade no Periodo</p>
+                        <p class="text-xs text-gray-500 mt-1">Variação sobre custo (sem proventos)</p>
                     </div>
 
                     <!-- Dividendos -->
@@ -513,6 +513,7 @@
     }
 
     function formatBRL(value) {
+        if (value == null || !Number.isFinite(Number(value))) return 'Indisponível';
         return 'R$ ' + value.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
@@ -741,12 +742,13 @@
     // ===================== RENDERERS =====================
 
     function renderKPIs(kpis) {
-        document.getElementById('kpi-patrimonio').innerHTML = formatBRL(kpis.patrimonio_total);
+        document.getElementById('kpi-patrimonio').textContent = kpis.cotacoes_pendentes ? 'Parcial: '+formatBRL(kpis.valor_parcial) : formatBRL(kpis.patrimonio_total);
+        if (kpis.cotacoes_pendentes) document.getElementById('kpi-patrimonio').title = kpis.cotacoes_pendentes+' posições sem cotação comprovada';
 
         const rentColor = kpis.rentabilidade_pct >= 0 ? 'text-green-400' : 'text-red-400';
         const rentSign = kpis.rentabilidade_pct >= 0 ? '+' : '';
         document.getElementById('kpi-rentabilidade').innerHTML =
-            `<span class="${rentColor}">${rentSign}${kpis.rentabilidade_pct.toFixed(2)}%</span>` +
+            kpis.rentabilidade_pct == null ? 'Aguardando '+kpis.cotacoes_pendentes+' cotações' : `<span class="${rentColor}">${rentSign}${kpis.rentabilidade_pct.toFixed(2)}%</span>` +
             `<span class="text-xs text-gray-500 ml-2">(${formatBRL(kpis.patrimonio_total - kpis.total_investido)})</span>`;
 
         document.getElementById('kpi-dividendos').innerHTML = formatBRL(kpis.dividendos_estimados);
@@ -855,7 +857,7 @@
                             afterLabel: function (ctx) {
                                 if (ctx.datasetIndex === 1) {
                                     const rent = data.rentabilidade_pct[ctx.dataIndex];
-                                    return 'Rentab: ' + (rent >= 0 ? '+' : '') + rent.toFixed(2) + '%';
+                                    return rent == null ? 'Rentabilidade indisponível' : 'Rentab: ' + (rent >= 0 ? '+' : '') + rent.toFixed(2) + '%';
                                 }
                             },
                             label: function (ctx) {
@@ -948,7 +950,7 @@
                             },
                             label: function (ctx) {
                                 const v = ctx.parsed.x;
-                                return (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+                                return v == null ? 'Indisponível' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
                             }
                         }
                     }
@@ -990,10 +992,10 @@
             <td class="text-gray-400 text-xs">${escapeWalletText(a.wallet_name)}</td>
             <td class="text-right text-gray-300">${a.quantity}</td>
             <td class="text-right text-gray-400">${formatBRL(a.avg_price)}</td>
-            <td class="text-right text-gray-300">${formatBRL(a.current_price)}</td>
+            <td class="text-right text-gray-300">${formatBRL(a.current_price)}<div class="text-xs text-gray-500">${a.price_as_of || 'Sem cotação'}</div></td>
             <td class="text-right text-gray-300">${formatBRL(a.invested)}</td>
             <td class="text-right text-white font-semibold">${formatBRL(a.current_value)}</td>
-            <td class="text-right ${gainClass} font-semibold">${gainSign}${a.gain_pct.toFixed(2)}%</td>
+            <td class="text-right ${gainClass} font-semibold">${a.gain_pct == null ? '—' : gainSign+a.gain_pct.toFixed(2)+'%'}</td>
             <td class="text-right text-gray-400">${a.dy > 0 ? a.dy.toFixed(2) + '%' : '-'}</td>
             <td class="text-right text-gray-300">${a.est_dividends > 0 ? formatBRL(a.est_dividends) : '-'}</td>
             <td class="text-center">
