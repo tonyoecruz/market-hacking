@@ -28,34 +28,38 @@ def readiness(kind:str,user=Depends(get_current_user_from_cookie)):
             "results":[]}
         # Bolsai historical price coverage: a complete 12-month test needs
         # 13 closed monthly observations; momentum needs another 12 months.
-        with db.engine.connect() as conn:
-            coverage=conn.execute(text("""WITH universe AS (
-                SELECT ticker FROM public.stocks WHERE :kind='stocks' AND market='BR'
-                UNION ALL SELECT ticker FROM public.fiis WHERE :kind='fiis' AND market='BR'
-                UNION ALL SELECT ticker FROM public.etfs WHERE :kind='etfs' AND market='BR'
-            ), boundaries AS (
-                SELECT date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')::date AS end_month
-            ), counts AS (
-                SELECT e.ticker,
-                   count(DISTINCT left(m->>'date',7)) FILTER(WHERE (m->>'date')::date >= b.end_month-interval '13 months' AND (m->>'date')::date < b.end_month) AS months13,
-                   count(DISTINCT left(m->>'date',7)) FILTER(WHERE (m->>'date')::date >= b.end_month-interval '25 months' AND (m->>'date')::date < b.end_month) AS months25
-                FROM scope3_market_internal.bolsai_pro_evidence e
-                JOIN (SELECT DISTINCT ticker FROM universe) u USING(ticker)
-                CROSS JOIN boundaries b
-                CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') m
-                WHERE e.dataset='MONTHLY_PRICE'
-                GROUP BY e.ticker
-            )
-            SELECT (SELECT count(DISTINCT ticker) FROM universe) AS universe,
-                count(*) AS imported,
-                count(*) FILTER(WHERE months13=13) AS complete_12m,
-                count(*) FILTER(WHERE months25=25) AS complete_24m
-            FROM counts"""),{"kind":kind}).mappings().one()
-            result["bolsai_coverage"]={k:int(v) for k,v in coverage.items()}
-            result["bolsai_coverage"]["basis"]="PROVIDER_ADJUSTED_NOT_INDEPENDENTLY_VERIFIED"
-            result["bolsai_coverage"]["latest_cdi"]=str(conn.execute(text("SELECT max(observation_date) FROM scope3_market_internal.financial_reference_rates WHERE series='SGS12'")).scalar())
-            cycle=conn.execute(text("""SELECT status,attempted,updated,coverage FROM scope3_market_internal.bolsai_cycles WHERE mode='STRATEGY_HISTORY' ORDER BY started_at DESC LIMIT 1""")).mappings().first()
-            result["bolsai_history_cycle"]=dict(cycle) if cycle else None
+        try:
+            with db.engine.connect() as conn:
+                coverage=conn.execute(text("""WITH universe AS (
+                    SELECT ticker FROM public.stocks WHERE :kind='stocks' AND market='BR'
+                    UNION ALL SELECT ticker FROM public.fiis WHERE :kind='fiis' AND market='BR'
+                    UNION ALL SELECT ticker FROM public.etfs WHERE :kind='etfs' AND market='BR'
+                ), boundaries AS (
+                    SELECT date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')::date AS end_month
+                ), counts AS (
+                    SELECT e.ticker,
+                       count(DISTINCT left(m->>'date',7)) FILTER(WHERE (m->>'date')::date >= b.end_month-interval '13 months' AND (m->>'date')::date < b.end_month) AS months13,
+                       count(DISTINCT left(m->>'date',7)) FILTER(WHERE (m->>'date')::date >= b.end_month-interval '25 months' AND (m->>'date')::date < b.end_month) AS months25
+                    FROM scope3_market_internal.bolsai_pro_evidence e
+                    JOIN (SELECT DISTINCT ticker FROM universe) u USING(ticker)
+                    CROSS JOIN boundaries b
+                    CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') m
+                    WHERE e.dataset='MONTHLY_PRICE'
+                    GROUP BY e.ticker
+                )
+                SELECT (SELECT count(DISTINCT ticker) FROM universe) AS universe,
+                    count(*) AS imported,
+                    count(*) FILTER(WHERE months13=13) AS complete_12m,
+                    count(*) FILTER(WHERE months25=25) AS complete_24m
+                FROM counts"""),{"kind":kind}).mappings().one()
+                result["bolsai_coverage"]={k:int(v) for k,v in coverage.items()}
+                result["bolsai_coverage"]["basis"]="PROVIDER_ADJUSTED_NOT_INDEPENDENTLY_VERIFIED"
+                result["bolsai_coverage"]["latest_cdi"]=str(conn.execute(text("SELECT max(observation_date) FROM scope3_market_internal.financial_reference_rates WHERE series='SGS12'")).scalar())
+                cycle=conn.execute(text("""SELECT status,attempted,updated,coverage FROM scope3_market_internal.bolsai_cycles WHERE mode='STRATEGY_HISTORY' ORDER BY started_at DESC LIMIT 1""")).mappings().first()
+                result["bolsai_history_cycle"]=dict(cycle) if cycle else None
+        except Exception:
+            result['bolsai_coverage']=None
+            result['bolsai_history_cycle']=None
         result["missing"]=[
             "Reconstrução de rankings sem dados futuros, com identidade histórica e divulgação comprovada",
             "Validação dos fatores de retorno ajustado, datas de execução e eventos societários",
