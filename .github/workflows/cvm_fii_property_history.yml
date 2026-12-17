@@ -5,7 +5,6 @@ on:
     paths: ["modules/cvm_fii_property_history.py",".github/workflows/cvm_fii_property_history.yml"]
 permissions:
   contents: read
-  actions: read
 jobs:
   source-probe:
     runs-on: ubuntu-latest
@@ -18,23 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install requests==2.32.5
-      - uses: actions/download-artifact@v4
-        with:
-          name: cvm-fii-property-evidence
-          run-id: 50077485074
-          github-token: ${{ github.token }}
-      - name: Export compact already-collected public evidence
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          rows=json.loads(Path("cvm_fii_property_evidence.json").read_text())
-          assert len(rows)==3350
-          for i in range(0,len(rows),25):
-              batch=[[r[k] for k in ("cnpj","isin","reference_date","delivery_date","version","segment","property_count","area","weighted_vacancy_raw","source_digest")] for r in rows[i:i+25]]
-              print("CVM_PROPERTY_BATCH "+json.dumps(batch,separators=(",",":"),ensure_ascii=True))
-          print("CVM_PROPERTY_EXPORT_TOTAL",len(rows))
-          PY
+      - run: python -m modules.cvm_fii_property_history
       - uses: actions/upload-artifact@v4
         with:
           name: cvm-fii-property-evidence
