@@ -44,13 +44,16 @@ def parse(raw,year):
         general=read_csv(z,member("geral"))
         properties=read_csv(z,member("imovel"))
     metadata={}
+    ambiguous=set()
     for r in general:
         try:
             k=key(r); delivery=date.fromisoformat(r["Data_Entrega"])
             isin=r.get("Codigo_ISIN","").strip().upper()
             if not re.fullmatch(r"[A-Z0-9]{12}",isin) or delivery<k[1]:continue
             val=(delivery,isin,r.get("Segmento_Atuacao",""))
-            if k in metadata and metadata[k]!=val: raise ValueError("ambiguous version")
+            if k in ambiguous:continue
+            if k in metadata and metadata[k]!=val:
+                ambiguous.add(k);metadata.pop(k,None);continue
             metadata[k]=val
         except (KeyError,TypeError):continue
         except ValueError:continue
