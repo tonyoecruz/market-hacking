@@ -1,7 +1,7 @@
 -- Experimental stock comparison, not a point-in-time verified total return.
 -- Vendor quarterly ratios are retrospective. Use 120-day lag plus CVM filing
 -- corroboration, candidate identity, and prior-month price/liquidity.
-WITH prices AS (
+WITH prices AS MATERIALIZED (
  SELECT e.ticker,(x->>'date')::date AS d,(x->>'close')::numeric AS close,(x->>'adjusted_close')::numeric AS adj,(x->>'liquidity_21_sessions')::numeric AS liq
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x WHERE dataset='MONTHLY_PRICE'
 ), months AS (
@@ -16,22 +16,25 @@ WITH prices AS (
  FROM ids i CROSS JOIN months m JOIN prices p ON p.ticker=i.ticker AND p.d=m.d
  JOIN prices prior ON prior.ticker=i.ticker AND prior.d>=m.m-interval '1 month' AND prior.d<m.m
  WHERE p.adj>0 AND prior.close>0 AND prior.liq>0
-), reports AS (
+), reports AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
  WHERE dataset='HISTORICAL_FUNDAMENTALS'
-), selected AS (
+), official_reports AS MATERIALIZED (
+ SELECT s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
+ FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
+ WHERE b.kind='stocks'
+), selected AS MATERIALIZED (
  SELECT c.*,r.h,r.ref,official.layout FROM closes c
  JOIN LATERAL (SELECT h,ref FROM reports r WHERE r.ticker=c.ticker AND r.ref<=c.d-120 ORDER BY r.ref DESC LIMIT 1) r ON true
- JOIN LATERAL (SELECT s.payload->>'accounting_layout' AS layout FROM scope3_market_internal.history_research_rows s
- JOIN scope3_market_internal.history_research_batches b USING(batch_id)
- WHERE b.kind='stocks' AND s.entity=c.cnpj AND s.delivery_date<c.d AND s.reference_date=r.ref
+ JOIN LATERAL (SELECT s.layout FROM official_reports s
+ WHERE s.entity=c.cnpj AND s.delivery_date<c.d AND s.reference_date=r.ref
  ORDER BY s.delivery_date DESC,s.version DESC LIMIT 1) official ON true
-), cash AS (
+), cash AS MATERIALIZED (
  SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'payments') x
  WHERE dataset='DIVIDENDS' AND x->>'type' IN ('Dividendo','JCP','Juros Sobre Capital Próprio','Juros sobre Capital Próprio') AND x->>'payment_date' IS NOT NULL
-), metrics AS (
+), metrics AS MATERIALIZED (
  SELECT s.m,s.ticker,s.liq,s.layout,s.close,
  (h->>'lpa')::numeric AS lpa,(h->>'vpa')::numeric AS vpa,
  s.close/nullif((h->>'lpa')::numeric,0) AS pl,s.close/nullif((h->>'vpa')::numeric,0) AS pvp,
