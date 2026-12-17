@@ -97,6 +97,30 @@ WITH prices AS MATERIALIZED (
 ), income_growth AS (
  SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY cagr DESC)+rank() OVER(PARTITION BY m ORDER BY dy DESC)) AS score,liq
  FROM metrics WHERE cagr IS NOT NULL AND dy BETWEEN 0 AND .30
+), ai_base AS (
+ SELECT m,ticker,lpa/close AS ey,vpa/close AS byield,1/ev_ebit AS ebit_yield,
+ roic,margin,cagr,revenue_growth,div_pat,current_ratio,dy
+ FROM metrics WHERE layout='CURRENT_NONCURRENT' AND liq>=500000 AND lpa>0 AND vpa>0 AND ev_ebit>0
+ AND roic>0 AND roic<=300 AND current_ratio>0 AND div_pat BETWEEN -10 AND 10 AND cagr BETWEEN -1 AND 5
+ AND revenue_growth BETWEEN -1 AND 5 AND margin BETWEEN -1 AND 1 AND dy BETWEEN 0 AND .30
+), ai_factors AS (
+ SELECT m,ticker,dy,
+ (rank() OVER(PARTITION BY m ORDER BY ey)+(count(*) OVER(PARTITION BY m,ey)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS ey_rank,
+ (rank() OVER(PARTITION BY m ORDER BY byield)+(count(*) OVER(PARTITION BY m,byield)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS by_rank,
+ (rank() OVER(PARTITION BY m ORDER BY ebit_yield)+(count(*) OVER(PARTITION BY m,ebit_yield)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS ebit_rank,
+ (rank() OVER(PARTITION BY m ORDER BY roic)+(count(*) OVER(PARTITION BY m,roic)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS roic_rank,
+ (rank() OVER(PARTITION BY m ORDER BY margin)+(count(*) OVER(PARTITION BY m,margin)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS margin_rank,
+ (rank() OVER(PARTITION BY m ORDER BY cagr)+(count(*) OVER(PARTITION BY m,cagr)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS growth_rank,
+ (rank() OVER(PARTITION BY m ORDER BY revenue_growth)+(count(*) OVER(PARTITION BY m,revenue_growth)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS revenue_rank,
+ (rank() OVER(PARTITION BY m ORDER BY div_pat DESC)+(count(*) OVER(PARTITION BY m,div_pat)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS debt_rank,
+ (rank() OVER(PARTITION BY m ORDER BY current_ratio)+(count(*) OVER(PARTITION BY m,current_ratio)-1)/2.0-.5)/count(*) OVER(PARTITION BY m) AS liquidity_rank
+ FROM ai_base
+), ai_pillars AS (
+ SELECT m,ticker,.4*ey_rank+.3*by_rank+.3*ebit_rank AS value,
+ .75*roic_rank+.25*margin_rank AS quality,.8*growth_rank+.2*revenue_rank AS growth,
+ .65*debt_rank+.35*liquidity_rank AS safety,
+ .65*least(1,dy/.10)*(1-least(.20,greatest(0,dy-.10))/.20) AS income
+ FROM ai_factors
 ), scores AS (
  SELECT m,ticker,'planilha:magic' AS model,score FROM spreadsheet_magic WHERE liq>=500000
  UNION ALL SELECT m,ticker,'planilha:greenblatt',score FROM spreadsheet_magic WHERE liq>=500000
@@ -114,6 +138,7 @@ WITH prices AS MATERIALIZED (
  UNION ALL SELECT m,ticker,'planilha:mix',score FROM mix WHERE liq>=500000
  UNION ALL SELECT m,ticker,'planilha:dividendos',score FROM income_growth WHERE liq>=500000
  UNION ALL SELECT m,ticker,'teorico:crescimento',-pl/(cagr*100) FROM metrics WHERE liq>=500000 AND pl>0 AND cagr>0
+ UNION ALL SELECT m,ticker,'estrategia_ia',round(100*(.90*(.30*value+.25*quality+.15*growth+.20*safety+.10*income)+.10*least(value,quality,growth,safety,income)),2) FROM ai_pillars
  UNION ALL SELECT m,ticker,'teorico:small_caps',-pl FROM metrics WHERE liq>=500000 AND market_cap>0 AND market_cap<2000000000 AND pl>0
 ), ranked AS (
  SELECT *,row_number() OVER(PARTITION BY model,m ORDER BY score DESC,ticker) AS pos,count(*) OVER(PARTITION BY model,m) AS universe FROM scores
