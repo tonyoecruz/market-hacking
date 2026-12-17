@@ -26,6 +26,41 @@ def readiness(kind:str,user=Depends(get_current_user_from_cookie)):
             "cvm_fundamentals":{"records":int(fundamentals["records"]),"dates":int(fundamentals["dates"])},
             "missing":["Snapshots com data de divulgação e universo histórico","Retorno total mensal e eventos societários verificados","Benchmark de retorno total e cobertura por ativo","Homologação do conjunto de dados e versões das estratégias"],
             "results":[]}
+        # Bolsai historical price coverage: a complete 12-month test needs
+        # 13 closed monthly observations; momentum needs another 12 months.
+        with db.engine.connect() as conn:
+            coverage=conn.execute(text("""WITH universe AS (
+                SELECT ticker FROM public.stocks WHERE :kind='stocks' AND market='BR'
+                UNION ALL SELECT ticker FROM public.fiis WHERE :kind='fiis' AND market='BR'
+                UNION ALL SELECT ticker FROM public.etfs WHERE :kind='etfs' AND market='BR'
+            ), boundaries AS (
+                SELECT date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')::date AS end_month
+            ), counts AS (
+                SELECT e.ticker,
+                   count(DISTINCT left(m->>'date',7)) FILTER(WHERE (m->>'date')::date >= b.end_month-interval '13 months' AND (m->>'date')::date < b.end_month) AS months13,
+                   count(DISTINCT left(m->>'date',7)) FILTER(WHERE (m->>'date')::date >= b.end_month-interval '25 months' AND (m->>'date')::date < b.end_month) AS months25
+                FROM scope3_market_internal.bolsai_pro_evidence e
+                JOIN (SELECT DISTINCT ticker FROM universe) u USING(ticker)
+                CROSS JOIN boundaries b
+                CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') m
+                WHERE e.dataset='MONTHLY_PRICE'
+                GROUP BY e.ticker
+            )
+            SELECT (SELECT count(DISTINCT ticker) FROM universe) AS universe,
+                count(*) AS imported,
+                count(*) FILTER(WHERE months13=13) AS complete_12m,
+                count(*) FILTER(WHERE months25=25) AS complete_24m
+            FROM counts"""),{"kind":kind}).mappings().one()
+            result["bolsai_coverage"]={k:int(v) for k,v in coverage.items()}
+            result["bolsai_coverage"]["basis"]="PROVIDER_ADJUSTED_NOT_INDEPENDENTLY_VERIFIED"
+            result["bolsai_coverage"]["latest_cdi"]=str(conn.execute(text("SELECT max(observation_date) FROM scope3_market_internal.financial_reference_rates WHERE series='SGS12'")).scalar())
+            cycle=conn.execute(text("""SELECT status,attempted,updated,coverage FROM scope3_market_internal.bolsai_cycles WHERE mode='STRATEGY_HISTORY' ORDER BY started_at DESC LIMIT 1""")).mappings().first()
+            result["bolsai_history_cycle"]=dict(cycle) if cycle else None
+        result["missing"]=[
+            "Reconstrução de rankings sem dados futuros, com identidade histórica e divulgação comprovada",
+            "Validação dos fatores de retorno ajustado, datas de execução e eventos societários",
+            "Execução comparável dos modelos com benchmark e universo elegível"
+        ]
         # Persisted research batches are optional until migration and import succeed.
         # Never infer market-return readiness from accounting history or CDI.
         try:
