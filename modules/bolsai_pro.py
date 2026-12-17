@@ -97,6 +97,20 @@ def update_metrics(engine,kind,ticker,day,price,values):
              AND (price_as_of AT TIME ZONE 'America/Sao_Paulo')::date=:day"""),
            dict(values,ticker=ticker,price=price,day=day))
 
+def monthly_drawdown(payload,ticker,today):
+    # The legacy metric ranks signed distance from the preceding 52-week maximum.
+    history(payload,ticker,today)
+    ordered=sorted((date.fromisoformat(r["trade_date"]),num(r["adjusted_close"],True)) for r in payload["prices"])
+    months={}
+    for i,(d,close) in enumerate(ordered):
+        if (d-ordered[0][0]).days<364:
+            continue
+        window=[v for day,v in ordered[max(0,i-270):i+1] if day>=d-timedelta(days=364)]
+        if len(window)<230:
+            continue
+        months[d.isoformat()[:7]]={"date":d.isoformat(),"queda_maximo":str(close/max(window)-1)}
+    return list(months.values())
+
 def run_pro(engine,reservation):
     lock=threading.Lock()
     stop=threading.Event()
@@ -167,6 +181,23 @@ def run_pro(engine,reservation):
             coverage[kind]["attempted"]+=1
         today=datetime.now(daily.LOCAL).date()
         try:
+            if reservation.get("enrichment"):
+                hit=request("/fundamentals/"+ticker+"/history",{"limit":40})
+                if hit:
+                    p,sha=hit
+                    if p.get("queried_ticker",p.get("ticker"))==ticker and isinstance(p.get("history"),list) and p["history"]:
+                        evidence(engine,"GROWTH_HISTORY",ticker,p,sha)
+                        with lock: coverage[kind]["fundamentals"]+=1
+                series=request("/stocks/"+ticker+"/history",{"start":(today-timedelta(days=3*366)).isoformat(),"limit":900})
+                if series:
+                    p,sha=series
+                    rows=monthly_drawdown(p,ticker,today)
+                    if rows:
+                        evidence(engine,"MONTHLY_DRAWDOWN",ticker,{"ticker":ticker,"monthly":rows,"basis":"VENDOR_ADJUSTED_52_WEEK_CLOSE"},sha)
+                        with lock:
+                            updated+=1
+                            coverage[kind]["updated"]+=1
+                return
             quote=request("/stocks/"+ticker+"/quote")
             if quote:
                 q,qdigest=quote
@@ -231,7 +262,7 @@ def run_pro(engine,reservation):
                 with engine.connect() as conn:
                     existing=conn.execute(text(f"SELECT 1 FROM {SCHEMA}.bolsai_pro_evidence WHERE dataset='HISTORICAL_FUNDAMENTALS' AND ticker=:t AND fetched_at>now()-interval '30 days'"),{"t":ticker}).scalar()
                 if not existing:
-                    hit=request(("/fundamentals/" if kind=="stocks" else "/fiis/")+ticker+"/history",{"limit":24 if kind=="stocks" else 60})
+                    hit=request(("/fundamentals/" if kind=="stocks" else "/fiis/")+ticker+"/history",{"limit":40 if kind=="stocks" else 60})
                     if hit:
                         p,sha=hit
                         if p.get("queried_ticker",p.get("ticker"))==ticker and isinstance(p.get("history"),list):
@@ -239,13 +270,14 @@ def run_pro(engine,reservation):
         except Exception as exc:
             daily.logger.warning("Bolsai Pro asset skipped %s %s",ticker,type(exc).__name__)
     try:
-        screener("stocks","/screener/")
-        screener("fiis","/fiis/screener")
-        hit=request("/stocks/IBOV/history",{"start":(datetime.now(daily.LOCAL).date()-timedelta(days=5*366)).isoformat(),"limit":1500})
-        if hit:
-            p,sha=hit
-            _,_,months=history(p,"IBOV",datetime.now(daily.LOCAL).date())
-            evidence(engine,"MONTHLY_BENCHMARK","IBOV",{"ticker":"IBOV","currency":"BRL","monthly":months},sha)
+        if not reservation.get("enrichment"):
+            screener("stocks","/screener/")
+            screener("fiis","/fiis/screener")
+            hit=request("/stocks/IBOV/history",{"start":(datetime.now(daily.LOCAL).date()-timedelta(days=5*366)).isoformat(),"limit":1500})
+            if hit:
+                p,sha=hit
+                _,_,months=history(p,"IBOV",datetime.now(daily.LOCAL).date())
+                evidence(engine,"MONTHLY_BENCHMARK","IBOV",{"ticker":"IBOV","currency":"BRL","monthly":months},sha)
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(asset,reservation["candidates"]))
     except Exception as exc:
