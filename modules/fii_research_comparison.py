@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import text
 
 SQL=Path(__file__).resolve().parents[1]/"database/sql/fii_research_comparison.sql"
-MODELS=("bazin_fii","desconto_patrimonial","magic_fii","estrategia_ia")
+MODELS=("bazin_fii","desconto_patrimonial","magic_fii","estrategia_ia","renda_constante","qualidade_premium")
 LIMITATIONS=[
     "Universo retrospectivo dos FIIs atualmente identificados e cobertos; viés de sobrevivência.",
     "Sinais usam fechamento e liquidez do mês anterior, documentos entregues antes da entrada e pagamentos passados não ajustados.",
@@ -13,7 +13,7 @@ LIMITATIONS=[
     "Série ajustada do fornecedor, metodologia de proventos não reconciliada; sem adição de dividendos, custos ou impostos.",
     "Execução teórica no fechamento de fim de mês; não constitui retorno total homologado.",
     "CDI calculado das observações disponíveis; calendário independente não reconciliado.",
-    "Estratégia IA FII v1: pilar de risco recebe zero, como no motor original preliminar. Vacância e quantidade de imóveis não verificadas."
+    "Estratégia IA FII v1: pilar de risco recebe zero, como no motor original preliminar. Vacância de informes trimestrais CVM: valores brutos entre zero e um interpretados provisoriamente como frações, ponderados pela área. Quantidade de imóveis contados por nome/endereço; não homologada."
 ]
 
 def positive(x):
@@ -62,5 +62,4 @@ def load(engine):
         conn.execute(text("SET LOCAL enable_nestloop = off"))
         rows=conn.execute(text(SQL.read_text(encoding="utf-8"))).mappings().all()
     result=summarize(rows)
-    result['blocked'].update(renda_constante='Vacância histórica não verificada.',qualidade_premium='Vacância e número histórico de imóveis não verificados.')
     return result
