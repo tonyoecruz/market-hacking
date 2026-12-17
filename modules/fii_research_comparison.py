@@ -23,13 +23,13 @@ def positive(x):
 def pct(v):
     return round(float((v-1)*100),4) if v is not None else None
 
-def summarize(rows):
+def summarize(rows, models=MODELS, limitations=LIMITATIONS):
     groups=defaultdict(list)
     for r in rows:
-        if r["model"] in MODELS:groups[r["model"]].append(r)
+        if r["model"] in models:groups[r["model"]].append(r)
     results=[]
     blocked={}
-    for name in MODELS:
+    for name in models:
         data=sorted(groups[name],key=lambda r:r["month"])
         if len(data)!=13 or len({r["month"] for r in data})!=13 or any(r["ranking_months"]!=13 for r in data):
             blocked[name]="Faltam 13 seleções ou observações mensais."
@@ -52,7 +52,7 @@ def summarize(rows):
         results.append({"model":name,"min_eligible":int(data[0]["min_eligible"]),
             "fixed_pct":pct(fixed),"dynamic_pct":pct(dynamic),"cdi_pct":pct(cdi),"monthly":points})
     return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"results":results,
-            "blocked":blocked,"limitations":LIMITATIONS}
+            "blocked":blocked,"limitations":limitations}
 
 def load(engine):
     with engine.begin() as conn:
