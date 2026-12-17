@@ -1,5 +1,5 @@
 -- Experimental stock comparison, not a point-in-time verified total return.
--- Vendor quarterly ratios are retrospective. Use 120-day lag plus CVM filing
+-- Vendor quarterly ratios are retrospective. Use 45-day interim/90-day annual lag plus CVM filing
 -- corroboration, candidate identity, and prior-month price/liquidity.
 WITH prices AS MATERIALIZED (
  SELECT e.ticker,(x->>'date')::date AS d,(x->>'close')::numeric AS close,(x->>'adjusted_close')::numeric AS adj,(x->>'liquidity_21_sessions')::numeric AS liq
@@ -26,7 +26,7 @@ WITH prices AS MATERIALIZED (
  WHERE b.kind='stocks'
 ), selected AS MATERIALIZED (
  SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout
- FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-120
+ FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-(CASE WHEN extract(month from r.ref)=12 THEN 90 ELSE 45 END)
  JOIN official_reports o ON o.entity=c.cnpj AND o.reference_date=r.ref AND o.delivery_date<c.d
  ORDER BY c.ticker,c.m,r.ref DESC,o.delivery_date DESC,o.version DESC
 ), cash AS MATERIALIZED (
