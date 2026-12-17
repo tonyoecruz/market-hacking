@@ -1,5 +1,5 @@
 """Bolsai Pro: dated current prices and compact historical evidence.
-Provider-adjusted prices include distributions; never add cash dividends again.
+Provider-adjusted prices are retained as evidence; total-return methodology requires confirmation.
 Historical fundamentals lack verified publication dates: evidence only.
 """
 import hashlib
@@ -185,7 +185,7 @@ def run_pro(engine,reservation):
             history_day,history_close,months=history(p,ticker,today)
             from modules.wallet_performance import import_held_history
             import_held_history(engine,ticker,p,sha,today)
-            evidence(engine,"MONTHLY_PRICE",ticker,{"ticker":ticker,"currency":"BRL","return_basis":"PROVIDER_ADJUSTED_TOTAL_RETURN",
+            evidence(engine,"MONTHLY_PRICE",ticker,{"ticker":ticker,"currency":"BRL","return_basis":"PROVIDER_ADJUSTED_UNVERIFIED_TOTAL_RETURN",
                     "monthly":months},sha)
             if not quote:
                 day,close=history_day,history_close

@@ -67,7 +67,7 @@ def choose_candidates(rows, priority, maximum):
                 out.append(by_kind[k].pop(0))
     return out[:maximum]
 
-def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap=False, wallet_validation=False):
+def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap=False, wallet_validation=False, strategy_history=False):
     now = now or datetime.now(timezone.utc)
     limit = quota_limit()
     pro = pro_enabled() and not validation
@@ -88,13 +88,15 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
         used = conn.execute(text(f"SELECT coalesce(sum(CASE WHEN status IN ('SUCCESS','PARTIAL','RATE_LIMIT','AUTH_ERROR') AND finished_at IS NOT NULL THEN attempted ELSE reserved END),0) FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day"),{"day":quota_day}).scalar_one()
         if conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day AND status IN ('RATE_LIMIT','AUTH_ERROR'))"),{"day":quota_day}).scalar():
             return {"status":"BLOCKED","remaining":0}
+        if strategy_history and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='STRATEGY_HISTORY')")).scalar():
+            return {"status":"CACHED"}
         if wallet_validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='WALLET_VALIDATION')")).scalar():
             return {"status":"CACHED"}
         if bootstrap and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='PRO_BOOTSTRAP')")).scalar():
             return {"status":"CACHED"}
         if validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='VALIDATION')")).scalar():
             return {"status":"CACHED","remaining":max(0,limit-used)}
-        if not manual and not validation and not bootstrap and not wallet_validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
+        if not manual and not validation and not bootstrap and not wallet_validation and not strategy_history and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
             return {"status":"CACHED","remaining":max(0,limit-used)}
         cap = min(3 if validation else 60 if bootstrap else 1600 if pro else CYCLE_LIMIT, max(0,(limit-used-overhead)//cost))
         if cap <= 0:
@@ -111,6 +113,11 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
         ORDER BY q.fetched_at NULLS FIRST,u.ticker""")).all()
         if wallet_validation:
             candidates=choose_candidates([r for r in rows if r[1] in priority],priority,cap)
+        elif strategy_history:
+            # Focus initial import on the documented vendor universe, plus all BR ETFs.
+            covered=set(conn.execute(text(f"SELECT ticker FROM {SCHEMA}.bolsai_pro_evidence WHERE dataset='MONTHLY_PRICE' AND jsonb_array_length(payload->'monthly')>=25")).scalars())
+            supported=set(conn.execute(text(f"SELECT DISTINCT x->>'ticker' FROM {SCHEMA}.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'data') x WHERE dataset IN ('SCREENER_stocks','SCREENER_fiis')")).scalars())
+            candidates=choose_candidates([r for r in rows if r[1] not in covered and (r[0]=='etfs' or r[1] in supported)],priority,cap)
         elif validation:
             samples={("stocks","PETR4"),("fiis","MXRF11"),("etfs","BOVA11")}
             candidates=[tuple(row) for row in rows if tuple(row) in samples][:cap]
@@ -125,7 +132,7 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
         conn.execute(text(f"""INSERT INTO {SCHEMA}.bolsai_cycles
             (id,quota_day,local_day,mode,started_at,reserved,status)
             VALUES (CAST(:id AS uuid),:qd,:ld,:mode,:now,:n,'RUNNING')"""),
-            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"WALLET_VALIDATION" if wallet_validation else "PRO_BOOTSTRAP" if bootstrap else "VALIDATION" if validation else "MANUAL" if manual else "AUTO","now":now,"n":reserved})
+            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"STRATEGY_HISTORY" if strategy_history else "WALLET_VALIDATION" if wallet_validation else "PRO_BOOTSTRAP" if bootstrap else "VALIDATION" if validation else "MANUAL" if manual else "AUTO","now":now,"n":reserved})
         return {"status":"ACCEPTED","cycle_id":cycle_id,"remaining":limit-used-reserved,"pro":pro,"reserved":reserved,
                 "quota_day":quota_day,"candidates":candidates}
 
@@ -248,5 +255,14 @@ def validate_wallets_once(engine):
     user_id=os.getenv("BOLSAI_OWNER_USER_ID","").strip()
     if user_id.isdigit():
         reservation=reserve(engine,int(user_id),wallet_validation=True)
+        if reservation["status"]=="ACCEPTED":
+            run(engine,reservation)
+
+def strategy_history_once(engine):
+    if not enabled() or not pro_enabled() or os.getenv("BOLSAI_STRATEGY_HISTORY","").lower()!="true":
+        return
+    uid=os.getenv("BOLSAI_OWNER_USER_ID","").strip()
+    if uid.isdigit():
+        reservation=reserve(engine,int(uid),strategy_history=True)
         if reservation["status"]=="ACCEPTED":
             run(engine,reservation)

@@ -124,11 +124,15 @@ jobs:
               def __init__(self, row): self.row=row
               def mappings(self): return self
               def one(self): return self.row
+              def first(self): return self.row
+              def scalar(self): return self.row
           from unittest.mock import MagicMock
           engine=MagicMock()
           engine.connect.return_value.__enter__.return_value.execute.side_effect=[
               FakeResult({"records":1409,"days":1,"first_date":date(2026,12,8),"last_date":date(2026,12,8)}),
-              FakeResult({"records":446,"dates":3})]
+              FakeResult({"records":446,"dates":3}),
+              FakeResult({"universe":619,"imported":19,"complete_12m":18,"complete_24m":17}),
+              FakeResult(date(2026,12,16)), FakeResult(None)]
           app.dependency_overrides[get_current_user_from_cookie]=lambda: {"id":1}
           try:
               assert client.get("/api/strategy-lab/readiness/invalid").status_code==404
@@ -138,6 +142,7 @@ jobs:
                   assert response.json()["status"]=="BLOCKED"
                   assert response.json()["results"]==[]
                   assert response.json()["b3_quotes"]["days"]==1
+                  assert response.json()["bolsai_coverage"]["complete_12m"]==18
                   assert "no-store" in response.headers["Cache-Control"]
           finally:
               app.dependency_overrides.clear()
