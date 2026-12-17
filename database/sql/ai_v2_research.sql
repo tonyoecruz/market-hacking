@@ -42,6 +42,11 @@ WITH calendar AS MATERIALIZED (
  max(s.liquidity) FILTER(WHERE s.m=d.m-interval '1 month') AS liquidity
  FROM ids i CROSS JOIN decisions d JOIN returns s ON s.kind=i.kind AND s.ticker=i.ticker AND s.m>=d.m-interval '7 months' AND s.m<d.m
  GROUP BY i.kind,i.ticker,d.m HAVING count(*)=7
+), breadth AS (
+ SELECT s.kind,s.m,count(*) AS covered,count(*) FILTER(WHERE s.trailing6>c.hurdle AND s.trailing3>0) AS passing
+ FROM signals s JOIN cash_signal c USING(m)
+ WHERE s.valid_returns=6 AND s.vol>0 AND s.liquidity>=500000
+ GROUP BY s.kind,s.m
 ), ranks AS (
  SELECT s.kind,s.ticker,s.m,row_number() OVER(PARTITION BY s.kind,s.m ORDER BY (s.trailing6-c.hurdle)/s.vol DESC,s.ticker) AS pos
  FROM signals s JOIN cash_signal c USING(m)
@@ -56,10 +61,11 @@ WITH calendar AS MATERIALIZED (
  GROUP BY p.kind,p.m
 )
 SELECT k.kind,to_char(d.m,'YYYY-MM') AS signal_month,to_char(d.m+interval '1 month','YYYY-MM') AS return_month,
- coalesce(r.selected,0) AS selected,coalesce(r.priced,0) AS priced,r.tickers,
+ coalesce(r.selected,0) AS selected,coalesce(r.priced,0) AS priced,r.tickers,coalesce(b.covered,0) AS covered,coalesce(b.passing,0) AS passing,
  round(i.cash_factor,10) AS cdi_factor,
- CASE WHEN c.hurdle IS NULL OR coalesce(r.selected,0)<>coalesce(r.priced,0) THEN NULL
+ CASE WHEN c.hurdle IS NULL OR coalesce(b.covered,0)<10 OR coalesce(r.selected,0)<>coalesce(r.priced,0) THEN NULL
  ELSE round((coalesce(r.risky_sum,0)/10+(10-coalesce(r.selected,0))*i.cash_factor/10)*(1-.002*coalesce(r.selected,0)/10),10) END AS policy_factor,
+ CASE WHEN c.hurdle IS NULL OR coalesce(b.covered,0)<10 THEN NULL WHEN 2*b.passing<b.covered THEN round(i.cash_factor,10) WHEN coalesce(r.selected,0)<>coalesce(r.priced,0) THEN NULL ELSE round((coalesce(r.risky_sum,0)/10+(10-coalesce(r.selected,0))*i.cash_factor/10)*(1-.002*coalesce(r.selected,0)/10),10) END AS breadth_factor,
  round(c.hurdle,8) AS trailing_cdi
  FROM (VALUES ('stocks'),('fiis'),('etfs')) k(kind) CROSS JOIN decisions d
- JOIN intervals i ON i.m=d.m LEFT JOIN cash_signal c ON c.m=d.m LEFT JOIN realised r ON r.kind=k.kind AND r.m=d.m ORDER BY k.kind,d.m
+ JOIN intervals i ON i.m=d.m LEFT JOIN cash_signal c ON c.m=d.m LEFT JOIN realised r ON r.kind=k.kind AND r.m=d.m LEFT JOIN breadth b ON b.kind=k.kind AND b.m=d.m ORDER BY k.kind,d.m
