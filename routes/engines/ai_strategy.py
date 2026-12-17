@@ -9,7 +9,7 @@ import pandas as pd
 
 SCORE = {"key": "ai_score", "label": "Score IA (0–100)", "pct": False}
 DISCLAIMER = ("Estratégia IA v1: triagem multifator experimental, não previsão de retorno. "
-              "Dados legados não homologados; sem backtest fora da amostra. "
+              "Modelo legado em revisão: meta CDI não demonstrada; candidatos V2 no comparativo histórico. Sem validação independente. "
               "Score relativo de 0 a 100, não probabilidade de lucro.")
 
 def num(df, key):
