@@ -1,0 +1,33 @@
+name: AI Historical CDI Reference
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/ai_historical_cdi.yml"]
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch and verify official historical CDI
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import date
+          from modules.financial_reference_rates import collect,audit_annualized
+          daily=collect("SGS12",date(2023,1,1),date(2024,12,31))
+          annual=collect("SGS4389",date(2023,1,1),date(2024,12,31))
+          check=audit_annualized(daily,annual)
+          assert check["mismatches"]==0,check
+          print("CDI_AUDIT "+json.dumps(check,separators=(",",":")))
+          for i in range(0,len(daily),50):
+              print("CDI_HIST_BATCH "+json.dumps(daily[i:i+50],separators=(",",":")))
+          print("CDI_HIST_TOTAL",len(daily))
+          PY
