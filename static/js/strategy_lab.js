@@ -92,6 +92,16 @@ document.addEventListener("DOMContentLoaded",()=>{
     for(const a of [research.period,fmt(v[0]?.return_pct),fmt(v[1]?.return_pct),fmt(v.find(t=>t.cdi_pct!=null)?.cdi_pct)])current.append(el("td",a,"p-2"));
     ab.append(current);at.append(ab);const aw=el("div",null,"overflow-x-auto");aw.append(at);section.append(aw,el("p","Três janelas de 12 meses sem sobreposição dos retornos. Mesmas regras congeladas; universo retrospectivo e proventos não homologados. Não constitui validação independente.","text-xs text-yellow-300 mt-2"));
    }
+   if(research.v3){const v3=research.v3;section.append(el("h5","IA V3 — rebalanceamento trimestral (36 meses)","font-semibold text-white mt-4"));
+    const t=el("table",null,"w-full text-sm text-left"),head=el("thead"),hr=el("tr",null,"text-gray-400");
+    for(const h of ["Candidato","Retorno acumulado","CDI","Excesso (p.p.)","Drawdown mensal","Meses completos"])hr.append(el("th",h,"p-2"));head.append(hr);t.append(head);
+    const body=el("tbody");for(const v of v3.quarterly||[]){const tr=el("tr",null,"border-b border-gray-800");for(const a of [v.label,fmt(v.return_pct),fmt(v.cdi_pct),fmt(v.excess_pp),fmt(v.drawdown_pct),String(v.complete_months)+"/36"])tr.append(el("td",a,"p-2"));body.append(tr);
+    for(const a of v.annual||[]){const ar=el("tr",null,"text-gray-400 text-xs border-b border-gray-800");for(const value of [a.period,fmt(a.return_pct),fmt(a.cdi_pct),fmt(a.excess_pp),fmt(a.drawdown_pct),String(a.complete_months)+"/12"])ar.append(el("td",value,"p-2"));body.append(ar);}}
+    t.append(body);const wrap=el("div",null,"overflow-x-auto");wrap.append(t);section.append(wrap);
+    if(v3.hybrid)section.append(el("p","Teste híbrido de fundamentos e tendência: "+v3.hybrid.full.complete_months+"/12 meses completos; mínimo de "+v3.hybrid.min_covered+" ativos cobertos. Retorno: "+fmt(v3.hybrid.full.return_pct),"text-sm mt-3"));
+    section.append(el("p","Nenhum candidato promovido: pesquisa retrospectiva, sem homologação independente.","text-yellow-300 text-xs mt-2"));
+    for(const l of v3.limitations||[])section.append(el("p",l,"text-xs text-gray-400 mt-1"));
+   }
    const caveats=el("details",null,"mt-3");caveats.append(el("summary","Metodologia e limitações dos candidatos","cursor-pointer text-gray-400"));
    for(const l of research.limitations||[])caveats.append(el("p",l,"text-xs text-gray-400 mt-1"));section.append(caveats);out.append(section);
   }
