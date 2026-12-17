@@ -68,6 +68,21 @@ document.addEventListener("DOMContentLoaded",()=>{
   }
   mode.addEventListener("change",()=>{table();draw();});table();draw();
   if(blocked.length){const b=el("details",null,"mt-4");b.append(el("summary",blocked.length+" modelos sem dados suficientes","cursor-pointer text-yellow-300"));for(const [k,v] of blocked)b.append(el("p",name(k)+": "+v,"mt-1"));out.append(b);}
+  if(x.ai_research){
+   const research=x.ai_research, section=el("section",null,"border border-gray-700 rounded-lg p-4 my-4");
+   section.append(el("h4","Estratégia IA — revisão e teste de novos modelos","text-lg font-semibold text-white"));
+   section.append(el("p","Meta: superar o CDI. Nenhuma versão nova homologada; não há garantia de desempenho.","text-yellow-300 text-sm mt-2"));
+   const rt=el("table",null,"w-full text-sm text-left mt-3"),rh=el("thead"),rr=el("tr",null,"border-b border-gray-700 text-gray-400");
+   for(const h of ["Modelo candidato","Retorno","CDI","Excesso (p.p.)","Drawdown mensal","Status"])rr.append(el("th",h,"p-2"));
+   rh.append(rr);rt.append(rh);const rb=el("tbody");
+   for(const v of research.variants||[]){const row=el("tr",null,"border-b border-gray-800");const status=v.status==="INSUFFICIENT_DATA"?"Dados insuficientes":v.status==="BELOW_OR_EQUAL_CDI"?"Meta não superada":"Apenas pesquisa";
+    for(const val of [v.label,fmt(v.return_pct),fmt(v.cdi_pct),fmt(v.excess_pp),fmt(v.drawdown_pct),status])row.append(el("td",val,"p-2"));rb.append(row);}
+   rt.append(rb);const scroll=el("div",null,"overflow-x-auto");scroll.append(rt);section.append(scroll);
+   const diag=research.price_diagnostic;if(diag&&Number(diag.same_with_cash)>0)section.append(el("p",diag.same_with_cash+" ativos apresentam preço ajustado idêntico ao bruto em todo o período e pagamentos registrados. Possível ausência de proventos no retorno; reconciliação pendente.","text-yellow-300 text-sm mt-3"));
+   section.append(el("p","Universo mínimo por mês: "+research.minimum_covered+". Testes retrospectivos sobre período já examinado; sem validação independente.","text-gray-400 text-xs mt-2"));
+   const caveats=el("details",null,"mt-3");caveats.append(el("summary","Metodologia e limitações dos candidatos","cursor-pointer text-gray-400"));
+   for(const l of research.limitations||[])caveats.append(el("p",l,"text-xs text-gray-400 mt-1"));section.append(caveats);out.append(section);
+  }
   const detail=el("details",null,"mt-4");detail.append(el("summary","Metodologia, limitações e auditoria","cursor-pointer text-gray-400"));
   for(const l of x.limitations||[])detail.append(el("p","• "+l,"mt-1 text-xs text-gray-400"));
   const auditBtn=el("button","Consultar auditoria de cobertura","mt-2 px-3 py-1 rounded bg-gray-800 text-gray-300");auditBtn.type="button";
