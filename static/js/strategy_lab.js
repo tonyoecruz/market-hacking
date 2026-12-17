@@ -82,7 +82,16 @@ document.addEventListener("DOMContentLoaded",()=>{
    section.append(el("p","Universo mínimo por mês: "+research.minimum_covered+". Testes retrospectivos sobre período já examinado; sem validação independente.","text-gray-400 text-xs mt-2"));
    if(research.fii_income_sensitivity){const s=research.fii_income_sensitivity;section.append(el("h5","FIIs: teste de sensibilidade com rendimentos","font-semibold text-white mt-4"));const st=el("table",null,"w-full text-sm text-left");const h=el("tr",null,"text-gray-400");for(const t of ["Modelo","Carteira inicial","Rebalanceada"])h.append(el("th",t,"p-2"));const sh=el("thead");sh.append(h);st.append(sh);const sb=el("tbody");for(const r of s.results||[]){const tr=el("tr",null,"border-b border-gray-800");for(const v of [name(r.model),fmt(r.fixed_pct),fmt(r.dynamic_pct)])tr.append(el("td",v,"p-2"));sb.append(tr);}st.append(sb);section.append(st,el("p",s.limitations,"text-xs text-yellow-300 mt-2"));}
    if(research.earlier_period){const e=research.earlier_period;section.append(el("h5","Teste temporal adicional — "+e.period,"font-semibold text-white mt-4"));section.append(el("p","Força relativa: "+fmt(e.relative_pct)+" | Filtro defensivo: "+fmt(e.defensive_pct)+" | CDI: "+fmt(e.cdi_pct),"text-sm mt-2"));section.append(el("p",e.limitations,"text-xs text-gray-400 mt-1"));}
-   if(research.full_earlier_period){const e=research.full_earlier_period;section.append(el("h5","Janela histórica de 12 meses — "+e.period,"font-semibold text-white mt-4"));section.append(el("p","Força relativa: "+fmt(e.relative_pct)+" | Filtro defensivo: "+fmt(e.defensive_pct)+" | CDI: "+fmt(e.cdi_pct),"text-sm mt-2"));section.append(el("p",e.limitations,"text-xs text-gray-400 mt-1"));}
+   const annual=research.earlier_annual_windows||[];
+   if(annual.length){
+    section.append(el("h5","Validação temporal exploratória — janelas anuais distintas","font-semibold text-white mt-4"));
+    const at=el("table",null,"w-full text-sm text-left"),ah=el("thead"),ar=el("tr",null,"text-gray-400");
+    for(const h of ["Período","Força relativa","Filtro defensivo","CDI"])ar.append(el("th",h,"p-2"));ah.append(ar);at.append(ah);
+    const ab=el("tbody");for(const e of annual){const tr=el("tr",null,"border-b border-gray-800");for(const v of [e.period,fmt(e.relative_pct),fmt(e.defensive_pct),fmt(e.cdi_pct)])tr.append(el("td",v,"p-2"));ab.append(tr);}
+    const v=research.variants||[],current=el("tr",null,"border-b border-gray-800");
+    for(const a of [research.period,fmt(v[0]?.return_pct),fmt(v[1]?.return_pct),fmt(v.find(t=>t.cdi_pct!=null)?.cdi_pct)])current.append(el("td",a,"p-2"));
+    ab.append(current);at.append(ab);const aw=el("div",null,"overflow-x-auto");aw.append(at);section.append(aw,el("p","Três janelas de 12 meses sem sobreposição dos retornos. Mesmas regras congeladas; universo retrospectivo e proventos não homologados. Não constitui validação independente.","text-xs text-yellow-300 mt-2"));
+   }
    const caveats=el("details",null,"mt-3");caveats.append(el("summary","Metodologia e limitações dos candidatos","cursor-pointer text-gray-400"));
    for(const l of research.limitations||[])caveats.append(el("p",l,"text-xs text-gray-400 mt-1"));section.append(caveats);out.append(section);
   }
