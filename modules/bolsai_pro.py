@@ -170,8 +170,11 @@ def run_pro(engine,reservation):
             quote=request("/stocks/"+ticker+"/quote")
             if quote:
                 q,qdigest=quote
-                day,close=daily.parse_quote(q,ticker,today)
-                if daily.persist(engine,kind,ticker,day,close,qdigest,datetime.now(timezone.utc)):
+                try:
+                    day,close=daily.parse_quote(q,ticker,today)
+                except (ValueError,KeyError,TypeError,InvalidOperation):
+                    quote=None
+                if quote and daily.persist(engine,kind,ticker,day,close,qdigest,datetime.now(timezone.utc)):
                     with lock:
                         updated+=1
                         coverage[kind]["updated"]+=1
