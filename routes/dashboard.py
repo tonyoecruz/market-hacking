@@ -10,7 +10,8 @@ from collections import defaultdict
 import logging
 
 from database.queries import WalletQueries, AssetQueries
-from database.db_manager import SessionLocal
+from database.db_manager import SessionLocal, engine
+from sqlalchemy import text
 from database.orm_models import StockDB, ETFDB, FIIDB
 from routes.auth import get_current_user_from_cookie
 
@@ -59,6 +60,7 @@ async def get_analytics(
     portfolio = AssetQueries.get_portfolio(user_id)
 
     # 2. Filter by wallet_ids if provided
+    selected_ids=[]
     if wallet_ids:
         try:
             selected_ids = [int(wid) for wid in wallet_ids.split(",") if wid.strip()]
@@ -67,19 +69,7 @@ async def get_analytics(
         except ValueError:
             pass
 
-    # 3. Filter by date range on created_at
-    if date_from:
-        try:
-            df = datetime.fromisoformat(date_from)
-            portfolio = [a for a in portfolio if a.get("created_at") and datetime.fromisoformat(a["created_at"].replace("Z", "+00:00").split("+")[0]) >= df]
-        except (ValueError, TypeError):
-            pass
-    if date_to:
-        try:
-            dt = datetime.fromisoformat(date_to) + timedelta(days=1)
-            portfolio = [a for a in portfolio if a.get("created_at") and datetime.fromisoformat(a["created_at"].replace("Z", "+00:00").split("+")[0]) < dt]
-        except (ValueError, TypeError):
-            pass
+    # Date filters belong to historical performance, not the current holdings.
 
     # 4. Cross-reference with market data (batch queries)
     tickers = list(set(a["ticker"] for a in portfolio if a.get("ticker")))
@@ -102,12 +92,22 @@ async def get_analytics(
         finally:
             db.close()
 
+    quotes = {}
+    if tickers:
+        with engine.connect() as conn:
+            for q in conn.execute(text('''SELECT ticker,asset_type,trade_date,close FROM scope3_market_internal.bolsai_quote_cache WHERE ticker = ANY(:tickers)'''), {'tickers':tickers}).mappings():
+                quotes.setdefault(q['ticker'],[]).append(dict(q))
+
     # 5. Build enriched asset list
     wallet_name_map = {w["id"]: w["name"] for w in wallets}
     assets_detail = []
     total_invested = 0.0
     total_current = 0.0
     total_dividends = 0.0
+    missing_count = 0
+    wallet_missing = defaultdict(int)
+    class_missing = defaultdict(int)
+    dividend_unknown = 0
 
     # Accumulators for grouping
     class_invested = defaultdict(float)
@@ -124,45 +124,38 @@ async def get_analytics(
         wid = asset.get("wallet_id")
         wname = wallet_name_map.get(wid, "Sem Carteira")
 
-        # Classify and get current price
-        current_price = avg_price  # fallback
-        dy = 0.0
-        classe = "Acao"
-
-        if ticker in fii_map:
-            classe = "FII"
-            current_price = fii_map[ticker].get("price") or avg_price
-            dy = fii_map[ticker].get("dy") or 0.0
-        elif ticker in etf_map:
-            classe = "ETF"
-            current_price = etf_map[ticker].get("price") or avg_price
-        elif ticker in stock_map:
-            classe = "Acao"
-            current_price = stock_map[ticker].get("price") or avg_price
-            dy = stock_map[ticker].get("dy") or 0.0
-
-        current_value = qty * current_price
-        gain_pct = ((current_value - invested) / invested * 100) if invested > 0 else 0.0
-        est_dividends = qty * current_price * (dy / 100) if dy > 0 else 0.0
+        # Use only a dated quote for the unambiguous Brazilian instrument.
+        candidates = quotes.get(ticker, [])
+        q = candidates[0] if len(candidates)==1 else None
+        classe = {"fiis":"FII","etfs":"ETF","stocks":"Acao"}.get(q["asset_type"]) if q else (
+            "FII" if ticker in fii_map else "ETF" if ticker in etf_map else "Acao" if ticker in stock_map else "Não classificado")
+        current_price = float(q["close"]) if q else None
+        current_value = qty * current_price if current_price is not None else None
+        gain_pct = (current_value / invested - 1)*100 if current_value is not None and invested>0 else None
+        dy = None
+        # Only use fundamentals sourced by Bolsai and only with the matching price.
+        metrics = {"FII":fii_map,"Acao":stock_map,"ETF":etf_map}.get(classe,{}).get(ticker,{})
+        if q and metrics.get("market")=="BR" and metrics.get("fundamentals_source")=="BOLSAI_CURRENT" and metrics.get("price")==current_price:
+            y=metrics.get("dy")
+            if isinstance(y,(int,float)) and 0<=y<=.30:
+                dy=y
+        est_dividends = current_value * dy if current_value is not None and dy is not None else None
 
         total_invested += invested
-        total_current += current_value
-        total_dividends += est_dividends
-
         class_invested[classe] += invested
-        class_current[classe] += current_value
         wallet_invested[wname] += invested
-        wallet_current[wname] += current_value
-
-        # Daily timeline (by created_at)
-        created = asset.get("created_at", "")
-        if created:
-            try:
-                day_key = created[:10]  # "YYYY-MM-DD"
-                monthly_data[day_key]["invested"] += invested
-                monthly_data[day_key]["current"] += current_value
-            except (IndexError, TypeError):
-                pass
+        if current_value is None:
+            missing_count+=1
+            wallet_missing[wname]+=1
+            class_missing[classe]+=1
+        else:
+            total_current += current_value
+            class_current[classe] += current_value
+            wallet_current[wname] += current_value
+        if est_dividends is None:
+            dividend_unknown+=1
+        else:
+            total_dividends+=est_dividends
 
         assets_detail.append({
             "ticker": ticker,
@@ -171,57 +164,24 @@ async def get_analytics(
             "wallet_id": wid,
             "quantity": qty,
             "avg_price": round(avg_price, 2),
-            "current_price": round(current_price, 2),
+            "current_price": round(current_price, 2) if current_price is not None else None,
+            "price_as_of": str(q["trade_date"]) if q else None,
             "invested": round(invested, 2),
-            "current_value": round(current_value, 2),
-            "gain_pct": round(gain_pct, 2),
-            "dy": round(dy, 2),
-            "est_dividends": round(est_dividends, 2),
+            "current_value": round(current_value, 2) if current_value is not None else None,
+            "gain_pct": round(gain_pct, 2) if gain_pct is not None else None,
+            "dy": round(dy*100, 2) if dy is not None else None,
+            "est_dividends": round(est_dividends, 2) if est_dividends is not None else None,
         })
 
     # Sort assets by current_value descending
-    assets_detail.sort(key=lambda x: x["current_value"], reverse=True)
-
-    # 6. Build evolucao patrimonial (cumulative timeline)
-    sorted_days = sorted(monthly_data.keys())
-    
-    # Auto-aggregate to month if > 60 days
-    aggregate_by_month = len(sorted_days) > 60
-    
-    timeline_data = defaultdict(lambda: {"invested": 0.0, "current": 0.0})
-    for day in sorted_days:
-        k = day[:7] if aggregate_by_month else day
-        timeline_data[k]["invested"] += monthly_data[day]["invested"]
-        timeline_data[k]["current"] += monthly_data[day]["current"]
-
-    sorted_keys = sorted(timeline_data.keys())
-    cumulative_invested = 0.0
-    cumulative_current = 0.0
-    evolucao_labels = []
-    evolucao_aporte = []
-    evolucao_valor = []
-
-    for k in sorted_keys:
-        cumulative_invested += timeline_data[k]["invested"]
-        cumulative_current += timeline_data[k]["current"]
-        
-        # Format label if daily (BR format DD/MM/YYYY)
-        if len(k) == 10:
-            parts = k.split("-")
-            label = f"{parts[2]}/{parts[1]}"
-        else:
-            label = k # "YYYY-MM"
-            
-        evolucao_labels.append(label)
-        evolucao_aporte.append(round(cumulative_invested, 2))
-        evolucao_valor.append(round(cumulative_current, 2))
+    assets_detail.sort(key=lambda x: x["current_value"] or -1, reverse=True)
 
     # 7. Build comparativo carteiras
-    wallet_names = sorted(wallet_invested.keys())
+    wallet_names = [w["name"] for w in wallets if not selected_ids or w["id"] in selected_ids]
     comp_investido = [round(wallet_invested[w], 2) for w in wallet_names]
-    comp_atual = [round(wallet_current[w], 2) for w in wallet_names]
+    comp_atual = [None if wallet_missing[w] else round(wallet_current[w], 2) for w in wallet_names]
     comp_rent = [
-        round(((wallet_current[w] - wallet_invested[w]) / wallet_invested[w] * 100) if wallet_invested[w] > 0 else 0, 2)
+        None if wallet_missing[w] else round(((wallet_current[w] - wallet_invested[w]) / wallet_invested[w] * 100) if wallet_invested[w] > 0 else 0, 2)
         for w in wallet_names
     ]
 
@@ -232,7 +192,7 @@ async def get_analytics(
     dist_pct = []
     for c in class_order:
         val = class_current.get(c, 0)
-        if val > 0:
+        if val > 0 and not missing_count:
             dist_labels.append({"Acao": "Acoes", "FII": "FIIs", "ETF": "ETFs"}.get(c, c))
             dist_valores.append(round(val, 2))
             dist_pct.append(round(val / total_current * 100, 2) if total_current > 0 else 0)
@@ -248,18 +208,20 @@ async def get_analytics(
         if inv > 0 or cur > 0:
             perf_labels.append({"Acao": "Acoes", "FII": "FIIs", "ETF": "ETFs"}.get(c, c))
             perf_investido.append(round(inv, 2))
-            perf_atual.append(round(cur, 2))
-            perf_rent.append(round(((cur - inv) / inv * 100) if inv > 0 else 0, 2))
+            perf_atual.append(None if class_missing[c] else round(cur, 2))
+            perf_rent.append(None if class_missing[c] else round(((cur - inv) / inv * 100) if inv > 0 else 0, 2))
 
     # 10. KPIs
     rentabilidade = round(((total_current - total_invested) / total_invested * 100) if total_invested > 0 else 0, 2)
 
     return {
         "kpis": {
-            "patrimonio_total": round(total_current, 2),
+            "patrimonio_total": None if missing_count else round(total_current, 2),
+            "cotacoes_pendentes": missing_count,
+            "valor_parcial": round(total_current,2),
             "total_investido": round(total_invested, 2),
-            "rentabilidade_pct": rentabilidade,
-            "dividendos_estimados": round(total_dividends, 2),
+            "rentabilidade_pct": None if missing_count else rentabilidade,
+            "dividendos_estimados": None if dividend_unknown else round(total_dividends, 2),
             "num_ativos": len(assets_detail),
         },
         "wallets": [{"id": w["id"], "name": w["name"]} for w in wallets],
