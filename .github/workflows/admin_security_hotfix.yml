@@ -147,6 +147,30 @@ jobs:
           finally:
               app.dependency_overrides.clear()
           print("STRATEGY LAB: authenticated readiness; incomplete history does not publish results")
+          assert client.get("/api/strategy-lab/results/fiis").status_code==401
+          from datetime import datetime, timezone
+          from modules import bolsai_daily
+          app.dependency_overrides[get_current_user_from_cookie]=lambda: {"id":1}
+          try:
+              with patch.object(bolsai_daily,"owner",return_value=False):
+                  assert client.get("/api/strategy-lab/results/fiis").status_code==403
+              with patch.object(bolsai_daily,"owner",return_value=True):
+                  assert client.get("/api/strategy-lab/results/invalid").status_code==404
+                  snapshot=MagicMock()
+                  result={"status":"EXPLORATORY_ONLY","publication_allowed":False,"results":[{"model":"magic_fii","fixed_pct":2.5}],"blocked":{}}
+                  snapshot.connect.return_value.__enter__.return_value.execute.return_value=FakeResult({"payload":result,"computed_at":datetime(2026,12,17,tzinfo=timezone.utc),"source_digest":"a"*64})
+                  with patch.object(strategy_lab.db,"engine",snapshot):
+                      response=client.get("/api/strategy-lab/results/fiis")
+                      assert response.status_code==200,response.text
+                      assert response.json()["results"][0]["fixed_pct"]==2.5
+                      assert not response.json()["publication_allowed"]
+                      assert "no-store" in response.headers["Cache-Control"]
+                      snapshot.connect.return_value.__enter__.return_value.execute.return_value=FakeResult(None)
+                      assert client.get("/api/strategy-lab/results/fiis").status_code==404
+          finally:
+              app.dependency_overrides.clear()
+          print("STRATEGY RESULTS: authentication, ownership, snapshot and missing data checks passed")
+
 
           print("FULL APP SMOKE: public health/login, market login trigger and admin containment passed")
           PY
