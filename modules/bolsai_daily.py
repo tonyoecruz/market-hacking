@@ -67,12 +67,12 @@ def choose_candidates(rows, priority, maximum):
                 out.append(by_kind[k].pop(0))
     return out[:maximum]
 
-def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap=False, wallet_validation=False, strategy_history=False):
+def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap=False, wallet_validation=False, strategy_history=False, enrichment=False):
     now = now or datetime.now(timezone.utc)
     limit = quota_limit()
     pro = pro_enabled() and not validation
-    cost = 5 if pro else 1
-    overhead = 8 if pro else 0
+    cost = 2 if enrichment else 5 if pro else 1
+    overhead = 0 if enrichment else 8 if pro else 0
     quota_day = now.astimezone(timezone.utc).date()
     local_day = now.astimezone(LOCAL).date()
     with engine.begin() as conn:
@@ -88,6 +88,8 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
         used = conn.execute(text(f"SELECT coalesce(sum(CASE WHEN status IN ('SUCCESS','PARTIAL','RATE_LIMIT','AUTH_ERROR') AND finished_at IS NOT NULL THEN attempted ELSE reserved END),0) FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day"),{"day":quota_day}).scalar_one()
         if conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE quota_day=:day AND status IN ('RATE_LIMIT','AUTH_ERROR'))"),{"day":quota_day}).scalar():
             return {"status":"BLOCKED","remaining":0}
+        if enrichment and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='STRATEGY_ENRICHMENT')")).scalar():
+            return {"status":"CACHED"}
         if strategy_history and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='STRATEGY_HISTORY')")).scalar():
             return {"status":"CACHED"}
         if wallet_validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='WALLET_VALIDATION')")).scalar():
@@ -96,7 +98,7 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
             return {"status":"CACHED"}
         if validation and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE mode='VALIDATION')")).scalar():
             return {"status":"CACHED","remaining":max(0,limit-used)}
-        if not manual and not validation and not bootstrap and not wallet_validation and not strategy_history and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
+        if not manual and not validation and not bootstrap and not wallet_validation and not strategy_history and not enrichment and conn.execute(text(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.bolsai_cycles WHERE local_day=:day AND mode='AUTO')"),{"day":local_day}).scalar():
             return {"status":"CACHED","remaining":max(0,limit-used)}
         cap = min(3 if validation else 60 if bootstrap else 1600 if pro else CYCLE_LIMIT, max(0,(limit-used-overhead)//cost))
         if cap <= 0:
@@ -111,7 +113,10 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
         SELECT u.kind,u.ticker FROM universe u JOIN unambiguous a USING(ticker)
         LEFT JOIN {SCHEMA}.bolsai_quote_cache q ON q.asset_type=u.kind AND q.ticker=u.ticker
         ORDER BY q.fetched_at NULLS FIRST,u.ticker""")).all()
-        if wallet_validation:
+        if enrichment:
+            supported=set(conn.execute(text(f"SELECT e.ticker FROM {SCHEMA}.bolsai_pro_evidence e JOIN {SCHEMA}.bolsai_quote_cache q ON q.ticker=e.ticker AND q.asset_type='stocks' WHERE e.dataset='HISTORICAL_FUNDAMENTALS' AND NOT EXISTS (SELECT 1 FROM {SCHEMA}.bolsai_pro_evidence h WHERE h.ticker=e.ticker AND h.dataset='GROWTH_HISTORY')")).scalars())
+            candidates=choose_candidates([r for r in rows if r[0]=='stocks' and r[1] in supported],priority,cap)
+        elif wallet_validation:
             candidates=choose_candidates([r for r in rows if r[1] in priority],priority,cap)
         elif strategy_history:
             # Focus initial import on the documented vendor universe, plus all BR ETFs.
@@ -132,8 +137,8 @@ def reserve(engine, user_id, manual=False, now=None, validation=False, bootstrap
         conn.execute(text(f"""INSERT INTO {SCHEMA}.bolsai_cycles
             (id,quota_day,local_day,mode,started_at,reserved,status)
             VALUES (CAST(:id AS uuid),:qd,:ld,:mode,:now,:n,'RUNNING')"""),
-            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"STRATEGY_HISTORY" if strategy_history else "WALLET_VALIDATION" if wallet_validation else "PRO_BOOTSTRAP" if bootstrap else "VALIDATION" if validation else "MANUAL" if manual else "AUTO","now":now,"n":reserved})
-        return {"status":"ACCEPTED","cycle_id":cycle_id,"remaining":limit-used-reserved,"pro":pro,"reserved":reserved,
+            {"id":cycle_id,"qd":quota_day,"ld":local_day,"mode":"STRATEGY_ENRICHMENT" if enrichment else "STRATEGY_HISTORY" if strategy_history else "WALLET_VALIDATION" if wallet_validation else "PRO_BOOTSTRAP" if bootstrap else "VALIDATION" if validation else "MANUAL" if manual else "AUTO","now":now,"n":reserved})
+        return {"status":"ACCEPTED","cycle_id":cycle_id,"remaining":limit-used-reserved,"pro":pro,"enrichment":enrichment,"reserved":reserved,
                 "quota_day":quota_day,"candidates":candidates}
 
 def persist(engine, kind, ticker, day, price, digest, now):
@@ -169,6 +174,9 @@ def run(engine, reservation):
         refresh_cdi(engine)
     except Exception:
         logger.warning('CDI refresh unavailable')
+    if reservation.get('enrichment'):
+        from modules.bolsai_pro import run_pro
+        return run_pro(engine,reservation)
     if reservation.get('pro'):
         from modules.bolsai_pro import run_pro
         return run_pro(engine,reservation)
@@ -264,5 +272,14 @@ def strategy_history_once(engine):
     uid=os.getenv("BOLSAI_OWNER_USER_ID","").strip()
     if uid.isdigit():
         reservation=reserve(engine,int(uid),strategy_history=True)
+        if reservation["status"]=="ACCEPTED":
+            run(engine,reservation)
+
+def enrich_strategy_once(engine):
+    if not enabled() or not pro_enabled() or os.getenv("BOLSAI_ENRICH_STRATEGY","").lower()!="true":
+        return
+    uid=os.getenv("BOLSAI_OWNER_USER_ID","").strip()
+    if uid.isdigit():
+        reservation=reserve(engine,int(uid),enrichment=True)
         if reservation["status"]=="ACCEPTED":
             run(engine,reservation)
