@@ -13,7 +13,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   const results=Array.isArray(x.results)?x.results:[];
   const blocked=Object.entries(x.blocked||{});
   out.append(el("h3","Desempenho das estratégias | "+x.period_start+" a "+x.period_end,"text-lg font-semibold text-white"));
-  out.append(el("p",results.length+" de "+(results.length+blocked.length)+" modelos com simulação • 12 meses • pesquisa experimental, não homologada como retorno total","text-sm text-yellow-300 mt-2"));
+  out.append(el("p",results.filter(r=>finite(r.fixed_pct)||finite(r.dynamic_pct)).length+" de "+(results.length+blocked.length)+" modelos com retorno completo • 12 meses • pesquisa experimental, não homologada como retorno total","text-sm text-yellow-300 mt-2"));
   if(x.computed_at)out.append(el("p","Calculado em "+new Date(x.computed_at).toLocaleString("pt-BR"),"text-xs text-gray-400 mt-1"));
   const bar=el("div",null,"flex flex-wrap gap-2 items-center my-4");
   const mode=el("select",null,"bg-gray-900 text-white rounded border border-gray-600 px-3 py-2");
@@ -81,6 +81,8 @@ document.addEventListener("DOMContentLoaded",()=>{
    const diag=research.price_diagnostic;if(diag&&Number(diag.same_with_cash)>0)section.append(el("p",diag.same_with_cash+" ativos apresentam preço ajustado idêntico ao bruto em todo o período e pagamentos registrados. Possível ausência de proventos no retorno; reconciliação pendente.","text-yellow-300 text-sm mt-3"));
    section.append(el("p","Universo mínimo por mês: "+research.minimum_covered+". Testes retrospectivos sobre período já examinado; sem validação independente.","text-gray-400 text-xs mt-2"));
    if(research.fii_income_sensitivity){const s=research.fii_income_sensitivity;section.append(el("h5","FIIs: teste de sensibilidade com rendimentos","font-semibold text-white mt-4"));const st=el("table",null,"w-full text-sm text-left");const h=el("tr",null,"text-gray-400");for(const t of ["Modelo","Carteira inicial","Rebalanceada"])h.append(el("th",t,"p-2"));const sh=el("thead");sh.append(h);st.append(sh);const sb=el("tbody");for(const r of s.results||[]){const tr=el("tr",null,"border-b border-gray-800");for(const v of [name(r.model),fmt(r.fixed_pct),fmt(r.dynamic_pct)])tr.append(el("td",v,"p-2"));sb.append(tr);}st.append(sb);section.append(st,el("p",s.limitations,"text-xs text-yellow-300 mt-2"));}
+   if(research.earlier_period){const e=research.earlier_period;section.append(el("h5","Teste temporal adicional — "+e.period,"font-semibold text-white mt-4"));section.append(el("p","Força relativa: "+fmt(e.relative_pct)+" | Filtro defensivo: "+fmt(e.defensive_pct)+" | CDI: "+fmt(e.cdi_pct),"text-sm mt-2"));section.append(el("p",e.limitations,"text-xs text-gray-400 mt-1"));}
+   if(research.full_earlier_period){const e=research.full_earlier_period;section.append(el("h5","Janela histórica de 12 meses — "+e.period,"font-semibold text-white mt-4"));section.append(el("p","Força relativa: "+fmt(e.relative_pct)+" | Filtro defensivo: "+fmt(e.defensive_pct)+" | CDI: "+fmt(e.cdi_pct),"text-sm mt-2"));section.append(el("p",e.limitations,"text-xs text-gray-400 mt-1"));}
    const caveats=el("details",null,"mt-3");caveats.append(el("summary","Metodologia e limitações dos candidatos","cursor-pointer text-gray-400"));
    for(const l of research.limitations||[])caveats.append(el("p",l,"text-xs text-gray-400 mt-1"));section.append(caveats);out.append(section);
   }
