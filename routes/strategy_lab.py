@@ -104,3 +104,14 @@ def readiness(kind:str,user=Depends(get_current_user_from_cookie)):
         return JSONResponse(result,headers={"Cache-Control":"no-store, private"})
     except Exception:
         raise HTTPException(503,"Auditoria histórica indisponível") from None
+
+@router.get("/exploratory/fiis",include_in_schema=False)
+def exploratory_fiis(user=Depends(get_current_user_from_cookie)):
+    from modules.bolsai_daily import owner
+    from modules.fii_research_comparison import load
+    if not owner(user):
+        raise HTTPException(403,"Pesquisa privada")
+    try:
+        return JSONResponse(load(db.engine),headers={"Cache-Control":"no-store, private"})
+    except Exception:
+        raise HTTPException(503,"Comparação experimental indisponível") from None
