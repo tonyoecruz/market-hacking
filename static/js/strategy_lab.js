@@ -16,7 +16,7 @@ document.addEventListener("DOMContentLoaded",()=>{
     const experimental=await fetch("/api/strategy-lab/exploratory/"+encodeURIComponent(btn.dataset.kind),{credentials:"same-origin",cache:"no-store"});
     if(experimental.ok){
      const x=await experimental.json();
-     const labels={bazin_fii:"Bazin",desconto_patrimonial:"Desconto Patrimonial",magic_fii:"Magic Formula","planilha:graham":"Graham (planilha)","planilha:greenblatt":"Greenblatt (planilha)","planilha:magic":"Magic Formula (planilha)","teorico:graham":"Graham (teórico)","teorico:greenblatt":"Greenblatt (teórico)","teorico:bazin":"Bazin (teórico)","teorico:dividendos":"Dividendos","teorico:gordon":"Gordon","teorico:rentabilidade":"Rentabilidade","teorico:small_caps":"Small Caps","teorico:valor":"Valor"};
+     const labels={estrategia_ia:"Estratégia IA (preliminar)",renda_constante:"Renda Constante",qualidade_premium:"Qualidade Premium",bazin_fii:"Bazin",desconto_patrimonial:"Desconto Patrimonial",magic_fii:"Magic Formula","planilha:graham":"Graham (planilha)","planilha:greenblatt":"Greenblatt (planilha)","planilha:magic":"Magic Formula (planilha)","teorico:graham":"Graham (teórico)","teorico:greenblatt":"Greenblatt (teórico)","teorico:bazin":"Bazin (teórico)","teorico:dividendos":"Dividendos","teorico:gordon":"Gordon","teorico:rentabilidade":"Rentabilidade","teorico:small_caps":"Small Caps","teorico:valor":"Valor"};
      const fmt=v=>v==null?"Incompleto":Number(v).toFixed(2)+"%";
      out.textContent+="\n\nCOMPARAÇÃO EXPERIMENTAL PRIVADA — 12 meses (não homologada como retorno total)\n";
      for(const r of x.results){
