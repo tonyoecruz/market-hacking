@@ -1,5 +1,6 @@
 import unittest
-from modules.fii_research_comparison import summarize
+from modules.fii_research_comparison import summarize,MODELS
+from routes.engines.historical_strategy_runner import registry
 
 class FIIResearchTests(unittest.TestCase):
     def test_complete_and_incomplete_dynamic(self):
@@ -14,6 +15,9 @@ class FIIResearchTests(unittest.TestCase):
         self.assertIsNone(result["results"][0]["dynamic_pct"])
         self.assertIn("bazin_fii",result["blocked"])
         self.assertEqual(len(result["results"][0]["monthly"]),13)
+
+    def test_full_fii_registry(self):
+        self.assertEqual(set(MODELS),set(registry('fiis')))
 
     def test_missing_month_blocks_model(self):
         self.assertEqual(summarize([])["results"],[])

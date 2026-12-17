@@ -5,7 +5,7 @@ from routes.engines.historical_strategy_runner import registry
 
 class StockResearchTests(unittest.TestCase):
     def test_model_coverage(self):
-        self.assertEqual(len(MODELS),17)
+        self.assertEqual(set(MODELS),set(registry('stocks')))
         self.assertTrue(set(MODELS)<=set(registry("stocks")))
         self.assertEqual(len(registry("stocks")),18)
     def test_no_fake_missing_months(self):
