@@ -5,14 +5,15 @@ from pathlib import Path
 from sqlalchemy import text
 
 SQL=Path(__file__).resolve().parents[1]/"database/sql/fii_research_comparison.sql"
-MODELS=("bazin_fii","desconto_patrimonial","magic_fii")
+MODELS=("bazin_fii","desconto_patrimonial","magic_fii","estrategia_ia")
 LIMITATIONS=[
     "Universo retrospectivo dos FIIs atualmente identificados e cobertos; viés de sobrevivência.",
     "Sinais usam fechamento e liquidez do mês anterior, documentos entregues antes da entrada e pagamentos passados não ajustados.",
     "Exigidos ao menos dez pagamentos históricos de rendimento; seleção pode excluir fundos legítimos.",
     "Série ajustada do fornecedor, metodologia de proventos não reconciliada; sem adição de dividendos, custos ou impostos.",
     "Execução teórica no fechamento de fim de mês; não constitui retorno total homologado.",
-    "CDI calculado das observações disponíveis; calendário independente não reconciliado."
+    "CDI calculado das observações disponíveis; calendário independente não reconciliado.",
+    "Estratégia IA FII v1: pilar de risco recebe zero, como no motor original preliminar. Vacância e quantidade de imóveis não verificadas."
 ]
 
 def positive(x):
@@ -23,13 +24,13 @@ def positive(x):
 def pct(v):
     return round(float((v-1)*100),4) if v is not None else None
 
-def summarize(rows):
+def summarize(rows, models=MODELS, limitations=LIMITATIONS):
     groups=defaultdict(list)
     for r in rows:
-        if r["model"] in MODELS:groups[r["model"]].append(r)
+        if r["model"] in models:groups[r["model"]].append(r)
     results=[]
     blocked={}
-    for name in MODELS:
+    for name in models:
         data=sorted(groups[name],key=lambda r:r["month"])
         if len(data)!=13 or len({r["month"] for r in data})!=13 or any(r["ranking_months"]!=13 for r in data):
             blocked[name]="Faltam 13 seleções ou observações mensais."
@@ -52,10 +53,14 @@ def summarize(rows):
         results.append({"model":name,"min_eligible":int(data[0]["min_eligible"]),
             "fixed_pct":pct(fixed),"dynamic_pct":pct(dynamic),"cdi_pct":pct(cdi),"monthly":points})
     return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"results":results,
-            "blocked":blocked,"limitations":LIMITATIONS}
+            "blocked":blocked,"limitations":limitations}
 
 def load(engine):
     with engine.begin() as conn:
-        conn.execute(text("SET LOCAL statement_timeout = '20s'"))
+        conn.execute(text("SET LOCAL statement_timeout = '25s'"))
+        conn.execute(text("SET LOCAL jit = off"))
+        conn.execute(text("SET LOCAL enable_nestloop = off"))
         rows=conn.execute(text(SQL.read_text(encoding="utf-8"))).mappings().all()
-    return summarize(rows)
+    result=summarize(rows)
+    result['blocked'].update(renda_constante='Vacância histórica não verificada.',qualidade_premium='Vacância e número histórico de imóveis não verificados.')
+    return result
