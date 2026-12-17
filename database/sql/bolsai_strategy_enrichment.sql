@@ -1,0 +1,1 @@
+ALTER TABLE scope3_market_internal.bolsai_cycles DROP CONSTRAINT bolsai_cycles_mode_check, ADD CONSTRAINT bolsai_cycles_mode_check CHECK(mode IN ('AUTO','MANUAL','VALIDATION','PRO_BOOTSTRAP','WALLET_VALIDATION','STRATEGY_HISTORY','STRATEGY_ENRICHMENT'));
