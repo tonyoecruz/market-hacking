@@ -1,34 +1,86 @@
 document.addEventListener("DOMContentLoaded",()=>{
  const btn=document.getElementById("strategy-lab-btn"),out=document.getElementById("strategy-lab-result");
  if(!btn||!out)return;
- btn.addEventListener("click",async()=>{
-  btn.disabled=true;out.textContent="Verificando dados históricos...";
-  try{
-   const res=await fetch("/api/strategy-lab/readiness/"+encodeURIComponent(btn.dataset.kind),{credentials:"same-origin",cache:"no-store"});
-   if(!res.ok)throw Error("Unavailable");
-   const d=await res.json();
-   out.textContent="Comparação anual ainda não homologada.\nPregões B3 no banco: "+d.b3_quotes.days+" ("+(d.b3_quotes.first_date||"sem data")+" a "+(d.b3_quotes.last_date||"sem data")+").\nFundamentos CVM da categoria: "+d.cvm_fundamentals.records+" registros.\nPendências:\n"+d.missing.map(x=>"• "+x).join("\n");
-   if(d.bolsai_coverage){const b=d.bolsai_coverage;out.textContent+="\n\nBolsai Pro — "+b.imported+" ativos com histórico; "+b.complete_12m+" com 13 fotografias mensais (12 meses); "+b.complete_24m+" com 25 fotografias (24 meses). Universo cadastrado: "+b.universe+". CDI até "+b.latest_cdi+". Preços ajustados em revisão, ainda não são resultados das estratégias.";}
-   if(d.bolsai_history_cycle){const c=d.bolsai_history_cycle;out.textContent+="\nCarga histórica: "+c.status+" — "+c.updated+" ativos atualizados, "+c.attempted+" requisições.";}
-   if(d.research_evidence){const e=d.research_evidence,s=e.snapshots;const last=s[s.length-1];out.textContent+="\n\nPesquisa CVM validada em CI (não persistida): "+s.length+"/13 fotografias mensais. Última data: "+last.cutoff+". Entidades: "+(last.entities??last.companies)+". Execução: "+e.run_id+". Não equivale ao universo negociável.";}
-   if(Array.isArray(d.persisted_history)){for(const b of d.persisted_history){out.textContent+="\n\nSupabase — "+(b.kind==="cdi"?"CDI oficial (referência de renda fixa)":b.kind==="fiis"?"Histórico contábil FII":b.kind)+": "+b.actual_rows+" registros; "+b.periods+" datas; "+b.first_date+" a "+b.last_date+"."+ (b.kind==="fiis"?" VP/cotas reconciliados: "+b.validated_book_values+".":"");}}
-   if(["fiis","stocks","etfs"].includes(btn.dataset.kind)){
-    const experimental=await fetch("/api/strategy-lab/exploratory/"+encodeURIComponent(btn.dataset.kind),{credentials:"same-origin",cache:"no-store"});
-    if(experimental.ok){
-     const x=await experimental.json();
-     const labels={sharpe:"Sharpe (parâmetro fixo legado)",boglehead:"Boglehead",momentum:"Momentum",renda_etf:"Renda ETF","planilha:magic_lucros":"Magic Lucros","planilha:baratas":"Baratas","planilha:solidas":"Sólidas","planilha:mix":"Mix","planilha:dividendos":"Dividendos (planilha)","teorico:crescimento":"Crescimento",estrategia_ia:"Estratégia IA (preliminar)",renda_constante:"Renda Constante",qualidade_premium:"Qualidade Premium",bazin_fii:"Bazin",desconto_patrimonial:"Desconto Patrimonial",magic_fii:"Magic Formula","planilha:graham":"Graham (planilha)","planilha:greenblatt":"Greenblatt (planilha)","planilha:magic":"Magic Formula (planilha)","teorico:graham":"Graham (teórico)","teorico:greenblatt":"Greenblatt (teórico)","teorico:bazin":"Bazin (teórico)","teorico:dividendos":"Dividendos","teorico:gordon":"Gordon","teorico:rentabilidade":"Rentabilidade","teorico:small_caps":"Small Caps","teorico:valor":"Valor"};
-     const fmt=v=>v==null?"Incompleto":Number(v).toFixed(2)+"%";
-     out.textContent+="\n\nCOMPARAÇÃO EXPERIMENTAL PRIVADA — 12 meses (não homologada como retorno total)\n";
-     for(const r of x.results){
-       out.textContent+=(labels[r.model]||r.model)+": carteira inicial "+fmt(r.fixed_pct)+" | rebalanceada "+fmt(r.dynamic_pct)+" | CDI "+fmt(r.cdi_pct)+" | universo mínimo "+r.min_eligible+"\n";
-       out.textContent+=r.monthly.map(p=>p.month+": "+fmt(p.fixed_pct)+" / "+fmt(p.dynamic_pct)+" / CDI "+fmt(p.cdi_pct)).join("\n")+"\n\n";
-     }
-     for(const [model,reason] of Object.entries(x.blocked))out.textContent+=(labels[model]||model)+": "+reason+"\n";
-     out.textContent+="Limitações: "+x.limitations.join(" ");
-    }else{out.textContent+="\nComparação experimental indisponível nesta consulta.";}
+ const labels={sharpe:"Sharpe",boglehead:"Boglehead",momentum:"Momentum",renda_etf:"Renda ETF","planilha:magic_lucros":"Magic Lucros","planilha:baratas":"Baratas","planilha:solidas":"Sólidas","planilha:mix":"Mix","planilha:dividendos":"Dividendos (planilha)","teorico:crescimento":"Crescimento",estrategia_ia:"Estratégia IA",renda_constante:"Renda Constante",qualidade_premium:"Qualidade Premium",bazin_fii:"Bazin",desconto_patrimonial:"Desconto Patrimonial",magic_fii:"Magic Formula","planilha:graham":"Graham (planilha)","planilha:greenblatt":"Greenblatt (planilha)","planilha:magic":"Magic Formula (planilha)","teorico:graham":"Graham (teórico)","teorico:greenblatt":"Greenblatt (teórico)","teorico:bazin":"Bazin (teórico)","teorico:dividendos":"Dividendos","teorico:gordon":"Gordon","teorico:rentabilidade":"Rentabilidade","teorico:small_caps":"Small Caps","teorico:valor":"Valor"};
+ const name=k=>labels[k]||k;
+ const fmt=v=>v==null||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2,signDisplay:"exceptZero"})+"%";
+ const el=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e;};
+ const svg=(tag,attrs)=>{const e=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
+ const finite=v=>v!=null&&Number.isFinite(Number(v));
+ const colors=["#34d399","#60a5fa","#fbbf24","#c084fc","#fb7185","#22d3ee"];
+ function render(x){
+  out.replaceChildren();
+  const results=Array.isArray(x.results)?x.results:[];
+  const blocked=Object.entries(x.blocked||{});
+  out.append(el("h3","Desempenho das estratégias | "+x.period_start+" a "+x.period_end,"text-lg font-semibold text-white"));
+  out.append(el("p",results.length+" de "+(results.length+blocked.length)+" modelos com simulação • 12 meses • pesquisa experimental, não homologada como retorno total","text-sm text-yellow-300 mt-2"));
+  if(x.computed_at)out.append(el("p","Calculado em "+new Date(x.computed_at).toLocaleString("pt-BR"),"text-xs text-gray-400 mt-1"));
+  const bar=el("div",null,"flex flex-wrap gap-2 items-center my-4");
+  const mode=el("select",null,"bg-gray-900 text-white rounded border border-gray-600 px-3 py-2");
+  for(const [value,label] of [["fixed_pct","Carteira inicial"],["dynamic_pct","Rebalanceamento mensal"]]){const o=el("option",label);o.value=value;mode.append(o);}
+  bar.append(el("span","Comparar: "),mode);
+  out.append(bar);
+  const chart=el("div",null,"border border-gray-700 rounded-lg p-3 my-3 overflow-x-auto");
+  const tablewrap=el("div",null,"overflow-x-auto my-4");
+  const selected=new Set(results.filter(r=>finite(r.fixed_pct)).sort((a,b)=>b.fixed_pct-a.fixed_pct).slice(0,3).map(r=>r.model));
+  out.append(chart,tablewrap);
+  function draw(){
+   const key=mode.value;
+   const chosen=results.filter(r=>selected.has(r.model));
+   chart.replaceChildren();
+   chart.append(el("p","Evolução acumulada (%) — selecione até seis modelos na tabela","font-semibold text-white mb-2"));
+   const dates=(results[0]?.monthly||[]).map(p=>p.month);
+   const series=chosen.map((r,i)=>({label:name(r.model),color:colors[i],points:dates.map(d=>r.monthly.find(p=>p.month===d)?.[key]??null)}));
+   if(results.length)series.push({label:"CDI bruto",color:"#f3f4f6",dash:"6 5",points:dates.map(d=>results[0].monthly.find(p=>p.month===d)?.cdi_pct??null)});
+   const values=series.flatMap(s=>s.points.filter(finite).map(Number));
+   if(!dates.length||!values.length){chart.append(el("p","Sem série completa disponível."));return;}
+   const low=Math.min(0,...values),high=Math.max(0,...values),span=Math.max(high-low,1),ymin=low-span*.08,ymax=high+span*.08;
+   const w=760,h=290,left=65,top=16,bottom=235,right=735;
+   const xx=i=>left+(right-left)*i/Math.max(dates.length-1,1);
+   const yy=v=>bottom-(bottom-top)*(Number(v)-ymin)/(ymax-ymin);
+   const plot=svg("svg",{viewBox:"0 0 "+w+" "+h,width:"100%",role:"img","aria-label":"Evolução percentual mensal dos modelos selecionados e CDI"});
+   plot.style.minWidth="480px";
+   for(let i=0;i<=4;i++){const v=ymin+(ymax-ymin)*i/4,y=yy(v);plot.append(svg("line",{x1:left,x2:right,y1:y,y2:y,stroke:"#374151","stroke-width":1}));const t=svg("text",{x:left-8,y:y+4,fill:"#9ca3af","font-size":11,"text-anchor":"end"});t.textContent=v.toFixed(1)+"%";plot.append(t);}
+   dates.forEach((d,i)=>{const t=svg("text",{x:xx(i),y:bottom+22,fill:"#9ca3af","font-size":10,"text-anchor":"middle"});t.textContent=d.slice(5)+"/"+d.slice(2,4);plot.append(t);});
+   for(const s of series){let path="",started=false;s.points.forEach((v,i)=>{if(!finite(v)){started=false;return;}path+=(started?" L":" M")+xx(i)+" "+yy(v);started=true;});plot.append(svg("path",{d:path,fill:"none",stroke:s.color,"stroke-width":2.5,"stroke-dasharray":s.dash||""}));s.points.forEach((v,i)=>{if(!finite(v))return;const dot=svg("circle",{cx:xx(i),cy:yy(v),r:2.6,fill:s.color});const title=svg("title",{});title.textContent=s.label+" | "+dates[i]+" | "+fmt(v);dot.append(title);plot.append(dot);});}
+   chart.append(plot);
+   const legend=el("div",null,"flex flex-wrap gap-4 text-xs");
+   series.forEach(s=>{const item=el("span",s.label);item.style.color=s.color;legend.append(item);});chart.append(legend);
+  }
+  function table(){
+   const key=mode.value;
+   tablewrap.replaceChildren();
+   const t=el("table",null,"w-full text-sm text-left");
+   const head=el("thead"),hr=el("tr",null,"text-gray-400 border-b border-gray-700");
+   for(const label of ["Gráfico","Modelo","Carteira inicial","Rebalanceada","CDI","Dif. CDI (p.p.)","Universo mínimo"])hr.append(el("th",label,"p-2 whitespace-nowrap"));
+   head.append(hr);t.append(head);
+   const body=el("tbody");
+   const sorted=[...results].sort((a,b)=>(finite(b[key])?Number(b[key]):-Infinity)-(finite(a[key])?Number(a[key]):-Infinity));
+   for(const r of sorted){
+    const tr=el("tr",null,"border-b border-gray-800");
+    const td=el("td",null,"p-2"),ck=el("input");ck.type="checkbox";ck.checked=selected.has(r.model);ck.setAttribute("aria-label","Exibir "+name(r.model));
+    ck.addEventListener("change",()=>{if(ck.checked&&selected.size>=6){ck.checked=false;return;}if(ck.checked)selected.add(r.model);else selected.delete(r.model);draw();});
+    td.append(ck);tr.append(td,el("td",name(r.model),"p-2 font-medium whitespace-nowrap"));
+    for(const v of [r.fixed_pct,r.dynamic_pct,r.cdi_pct,finite(r[key])&&finite(r.cdi_pct)?Number(r[key])-Number(r.cdi_pct):null])tr.append(el("td",fmt(v),"p-2 whitespace-nowrap "+(finite(v)?Number(v)>=0?"text-green-300":"text-red-300":"text-gray-500")));
+    tr.append(el("td",String(r.min_eligible??"—"),"p-2"));body.append(tr);
    }
-   if(d.etf_retrospective){const x=d.etf_retrospective;out.textContent+="\n\nCVM FIIM — "+x.records+" observações contábeis retrospectivas; "+x.periods+" competências; "+x.entities+" entidades. Data de entrega/versão não comprovadas: fora do backtest.";}
-  }catch(_){out.textContent="Auditoria indisponível. Nenhum resultado histórico foi calculado.";}
+   t.append(body);tablewrap.append(t);
+  }
+  mode.addEventListener("change",()=>{table();draw();});table();draw();
+  if(blocked.length){const b=el("details",null,"mt-4");b.append(el("summary",blocked.length+" modelos sem dados suficientes","cursor-pointer text-yellow-300"));for(const [k,v] of blocked)b.append(el("p",name(k)+": "+v,"mt-1"));out.append(b);}
+  const detail=el("details",null,"mt-4");detail.append(el("summary","Metodologia, limitações e auditoria","cursor-pointer text-gray-400"));
+  for(const l of x.limitations||[])detail.append(el("p","• "+l,"mt-1 text-xs text-gray-400"));
+  const auditBtn=el("button","Consultar auditoria de cobertura","mt-2 px-3 py-1 rounded bg-gray-800 text-gray-300");auditBtn.type="button";
+  const audit=el("pre",null,"whitespace-pre-wrap text-xs text-gray-400 mt-2");detail.append(auditBtn,audit);out.append(detail);
+  auditBtn.addEventListener("click",async()=>{auditBtn.disabled=true;audit.textContent="Consultando…";try{const r=await fetch("/api/strategy-lab/readiness/"+encodeURIComponent(btn.dataset.kind),{credentials:"same-origin",cache:"no-store"});if(!r.ok)throw Error();const d=await r.json();const b=d.bolsai_coverage;audit.textContent=(b?"Histórico Bolsai: "+b.imported+" ativos; "+b.complete_12m+" com 12 meses.\n":"")+(d.missing||[]).join("\n");}catch(_){audit.textContent="Auditoria indisponível; os resultados persistidos continuam visíveis.";}finally{auditBtn.disabled=false;}});
+ }
+ btn.addEventListener("click",async()=>{
+  btn.disabled=true;out.textContent="Carregando comparação histórica…";
+  try{
+   const res=await fetch("/api/strategy-lab/results/"+encodeURIComponent(btn.dataset.kind),{credentials:"same-origin",cache:"no-store"});
+   if(!res.ok){out.textContent=res.status===403?"Comparação disponível apenas na conta proprietária.":res.status===404?"Ainda não existe uma simulação persistida para esta categoria.":"Não foi possível carregar a comparação. Tente novamente.";return;}
+   const data=await res.json();if(data.status!=="EXPLORATORY_ONLY")throw Error();render(data);
+  }catch(_){out.textContent="Falha ao carregar a comparação histórica. Tente novamente.";}
   finally{btn.disabled=false;}
  });
 });
