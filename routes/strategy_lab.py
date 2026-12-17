@@ -137,3 +137,28 @@ def exploratory_etfs(user=Depends(get_current_user_from_cookie)):
         return JSONResponse(load(db.engine),headers={"Cache-Control":"no-store, private"})
     except Exception:
         raise HTTPException(503,"Comparação experimental indisponível") from None
+
+@router.get("/results/{kind}",include_in_schema=False)
+def comparison_results(kind:str,user=Depends(get_current_user_from_cookie)):
+    from modules.bolsai_daily import owner
+    if not owner(user):
+        raise HTTPException(403,"Comparação experimental privada")
+    if kind not in ("stocks","fiis","etfs"):
+        raise HTTPException(404,"Categoria desconhecida")
+    try:
+        with db.engine.connect() as c:
+            row=c.execute(text("""SELECT payload,computed_at,source_digest
+                FROM scope3_market_internal.strategy_comparison_snapshots
+                WHERE kind=:kind ORDER BY period_end DESC LIMIT 1"""),{"kind":kind}).mappings().first()
+        if not row:
+            raise HTTPException(404,"Sem simulação disponível")
+        payload=dict(row["payload"])
+        if payload.get("status")!="EXPLORATORY_ONLY" or payload.get("publication_allowed") is not False:
+            raise ValueError("invalid research snapshot")
+        payload["computed_at"]=row["computed_at"].isoformat()
+        payload["source_digest"]=row["source_digest"]
+        return JSONResponse(payload,headers={"Cache-Control":"no-store, private"})
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503,"Comparação temporariamente indisponível") from None
