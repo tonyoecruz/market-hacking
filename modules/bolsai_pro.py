@@ -75,7 +75,7 @@ def indicators(kind,ticker,p,close,today):
     result={k:num(p.get(v)) for k,v in maps.get(kind,{}).items()}
     for k,v in percentages.get(kind,{}).items():
         n=num(p.get(v))
-        result[k]=n/100 if n is not None else None
+        result[k]=n/100 if n is not None and (k!="dy" or 0<=n<=30) else None
     # Missing provider values explicitly replace obsolete legacy indicators.
     result.update(fundamentals_as_of=ref,fundamentals_source="BOLSAI_CURRENT",
                   fundamentals_fetched_at=datetime.now(timezone.utc))
@@ -167,25 +167,37 @@ def run_pro(engine,reservation):
             coverage[kind]["attempted"]+=1
         today=datetime.now(daily.LOCAL).date()
         try:
+            quote=request("/stocks/"+ticker+"/quote")
+            if quote:
+                q,qdigest=quote
+                day,close=daily.parse_quote(q,ticker,today)
+                if daily.persist(engine,kind,ticker,day,close,qdigest,datetime.now(timezone.utc)):
+                    with lock:
+                        updated+=1
+                        coverage[kind]["updated"]+=1
             hit=request("/stocks/"+ticker+"/history",{"start":(today-timedelta(days=5*366)).isoformat(),"limit":1500})
             if not hit:
                 return
             p,sha=hit
-            day,close,months=history(p,ticker,today)
+            history_day,history_close,months=history(p,ticker,today)
             from modules.wallet_performance import import_held_history
             import_held_history(engine,ticker,p,sha,today)
             evidence(engine,"MONTHLY_PRICE",ticker,{"ticker":ticker,"currency":"BRL","return_basis":"PROVIDER_ADJUSTED_TOTAL_RETURN",
                     "monthly":months},sha)
-            if not daily.persist(engine,kind,ticker,day,close,sha,datetime.now(timezone.utc)):
+            if not quote:
+                day,close=history_day,history_close
+                if not daily.persist(engine,kind,ticker,day,close,sha,datetime.now(timezone.utc)):
+                    return
+                with lock:
+                    updated+=1
+                    coverage[kind]['updated']+=1
+            elif history_day != day or history_close != close:
                 return
-            with lock:
-                updated+=1
-                coverage[kind]["updated"]+=1
             values={}
             if months[-1]["liquidity_21_sessions"] is not None:
                 values["liquidezmediadiaria"]=Decimal(months[-1]["liquidity_21_sessions"])
             if kind!="etfs":
-                hit=bulk_rows.get((kind,ticker)) if kind=="fiis" else None
+                hit=bulk_rows.get((kind,ticker))
                 if hit is None or not hit[0].get("reference_date") or num(hit[0].get("close_price"),True)!=close:
                     hit=request(("/fundamentals/" if kind=="stocks" else "/fiis/")+ticker)
                 if hit:
