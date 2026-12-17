@@ -24,6 +24,21 @@ WITH prices AS MATERIALIZED (
  SELECT s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
  FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
  WHERE b.kind='stocks'
+), growth_reports AS MATERIALIZED (
+ SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
+ FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
+ WHERE dataset='GROWTH_HISTORY' OR (dataset='HISTORICAL_FUNDAMENTALS' AND NOT EXISTS (
+   SELECT 1 FROM scope3_market_internal.bolsai_pro_evidence g WHERE g.dataset='GROWTH_HISTORY' AND g.ticker=e.ticker))
+), growth AS MATERIALIZED (
+ SELECT a.ticker,a.ref,
+ CASE WHEN (a.h->>'net_income')::numeric>0 AND (b.h->>'net_income')::numeric>0
+      THEN power((a.h->>'net_income')::numeric/(b.h->>'net_income')::numeric,.2)-1 END AS earnings_growth,
+ CASE WHEN (a.h->>'net_revenue')::numeric>0 AND (b.h->>'net_revenue')::numeric>0
+      THEN power((a.h->>'net_revenue')::numeric/(b.h->>'net_revenue')::numeric,.2)-1 END AS revenue_growth
+ FROM growth_reports a JOIN growth_reports b ON b.ticker=a.ticker AND b.ref=a.ref-interval '5 years'
+), dd AS MATERIALIZED (
+ SELECT e.ticker,date_trunc('month',(x->>'date')::date)::date AS m,(x->>'queda_maximo')::numeric AS drawdown
+ FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x WHERE e.dataset='MONTHLY_DRAWDOWN'
 ), selected AS MATERIALIZED (
  SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout
  FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-(CASE WHEN extract(month from r.ref)=12 THEN 90 ELSE 45 END)
@@ -46,8 +61,12 @@ WITH prices AS MATERIALIZED (
  (h->>'net_margin')::numeric/100 AS margin,(h->>'net_debt_ebitda')::numeric AS debt_ebitda,
  (h->>'debt_equity')::numeric AS debt_equity,(h->>'dividend_payout')::numeric/100 AS payout,
  (h->>'shares_outstanding')::numeric*s.close AS market_cap,
- CASE WHEN d.valid THEN d.amount/s.close END AS dy
+ CASE WHEN d.valid THEN d.amount/s.close END AS dy,
+ g.earnings_growth AS cagr,g.revenue_growth AS revenue_growth,dd.drawdown,
+ (h->>'net_debt_equity')::numeric AS div_pat,(h->>'current_ratio')::numeric AS current_ratio
  FROM selected s LEFT JOIN dividends d ON d.ticker=s.ticker AND d.m=s.m
+ LEFT JOIN growth g ON g.ticker=s.ticker AND g.ref=s.ref
+ LEFT JOIN dd ON dd.ticker=s.ticker AND dd.m=s.m-interval '1 month'
 ), spreadsheet_magic AS (
  SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY ev_ebit)+rank() OVER(PARTITION BY m ORDER BY roic DESC)) AS score,liq
  FROM metrics WHERE ev_ebit>0 AND roic>0
@@ -63,6 +82,21 @@ WITH prices AS MATERIALIZED (
 ), quality AS (
  SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY roe DESC)+rank() OVER(PARTITION BY m ORDER BY roic DESC)) AS score,liq
  FROM metrics WHERE margin>.10 AND debt_ebitda<2 AND roe IS NOT NULL AND roic IS NOT NULL
+), growth_magic AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY ev_ebit)+rank() OVER(PARTITION BY m ORDER BY roic DESC)+rank() OVER(PARTITION BY m ORDER BY cagr DESC)) AS score,liq
+ FROM metrics WHERE ev_ebit>0 AND roic>0 AND cagr IS NOT NULL
+), cheap AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY drawdown)+rank() OVER(PARTITION BY m ORDER BY pl)+rank() OVER(PARTITION BY m ORDER BY pvp)) AS score,liq
+ FROM metrics WHERE drawdown IS NOT NULL AND pl>0 AND pvp>0
+), solid AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY div_pat)+rank() OVER(PARTITION BY m ORDER BY current_ratio DESC)+rank() OVER(PARTITION BY m ORDER BY cagr DESC)) AS score,liq
+ FROM metrics WHERE div_pat IS NOT NULL AND current_ratio IS NOT NULL AND cagr IS NOT NULL
+), mix AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY pl)+rank() OVER(PARTITION BY m ORDER BY pvp)+rank() OVER(PARTITION BY m ORDER BY current_ratio DESC)+rank() OVER(PARTITION BY m ORDER BY roe DESC)+rank() OVER(PARTITION BY m ORDER BY cagr DESC)) AS score,liq
+ FROM metrics WHERE pl>0 AND pvp>0 AND current_ratio IS NOT NULL AND roe IS NOT NULL AND cagr IS NOT NULL
+), income_growth AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY cagr DESC)+rank() OVER(PARTITION BY m ORDER BY dy DESC)) AS score,liq
+ FROM metrics WHERE cagr IS NOT NULL AND dy BETWEEN 0 AND .30
 ), scores AS (
  SELECT m,ticker,'planilha:magic' AS model,score FROM spreadsheet_magic WHERE liq>=500000
  UNION ALL SELECT m,ticker,'planilha:greenblatt',score FROM spreadsheet_magic WHERE liq>=500000
@@ -74,6 +108,12 @@ WITH prices AS MATERIALIZED (
  UNION ALL SELECT m,ticker,'teorico:bazin',dy/.06-1 FROM metrics WHERE liq>=500000 AND debt_equity<.5 AND dy>.06 AND dy<=.30
  UNION ALL SELECT m,ticker,'teorico:dividendos',dy FROM metrics WHERE liq>=500000 AND dy>.06 AND dy<=.30 AND payout BETWEEN .30 AND .80
  UNION ALL SELECT m,ticker,'teorico:gordon',dy/.07-1 FROM metrics WHERE liq>=500000 AND dy>.07 AND dy<=.30
+ UNION ALL SELECT m,ticker,'planilha:magic_lucros',score FROM growth_magic WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'planilha:baratas',score FROM cheap WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'planilha:solidas',score FROM solid WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'planilha:mix',score FROM mix WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'planilha:dividendos',score FROM income_growth WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'teorico:crescimento',-pl/(cagr*100) FROM metrics WHERE liq>=500000 AND pl>0 AND cagr>0
  UNION ALL SELECT m,ticker,'teorico:small_caps',-pl FROM metrics WHERE liq>=500000 AND market_cap>0 AND market_cap<2000000000 AND pl>0
 ), ranked AS (
  SELECT *,row_number() OVER(PARTITION BY model,m ORDER BY score DESC,ticker) AS pos,count(*) OVER(PARTITION BY model,m) AS universe FROM scores
