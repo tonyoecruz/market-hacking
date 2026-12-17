@@ -94,7 +94,7 @@ WITH calendar AS MATERIALIZED (
  WHERE dataset='DIVIDENDS' AND x->>'type' IN ('Dividendo','JCP','Juros Sobre Capital Próprio','Juros sobre Capital Próprio') AND x->>'payment_date' IS NOT NULL
 ), st_dividends AS MATERIALIZED (
  SELECT s.ticker,s.m,sum(c.amount) AS amount,bool_and(c.adjusted='false' AND c.amount>0) AS valid
- FROM st_selected s JOIN st_cash c ON c.ticker=s.ticker AND c.paid<s.d AND c.paid>=s.d-interval '12 st_months'
+ FROM st_selected s JOIN st_cash c ON c.ticker=s.ticker AND c.paid<s.d AND c.paid>=s.d-interval '12 months'
  GROUP BY s.ticker,s.m
 ), st_metrics AS MATERIALIZED (
  SELECT s.m,s.ticker,s.liq,s.layout,s.close,
@@ -130,7 +130,7 @@ WITH calendar AS MATERIALIZED (
  SELECT (r.payload->>'Valor_Patrimonial_Cotas')::numeric vp
  FROM scope3_market_internal.history_research_rows r JOIN scope3_market_internal.history_research_batches b USING(batch_id)
  WHERE b.kind='fiis' AND r.entity=c.cnpj AND r.payload->>'ISIN'=c.isin AND r.payload->>'book_value_status'='VALID'
- AND r.delivery_date<c.d AND r.cutoff<c.m+interval '2 fi_months'
+ AND r.delivery_date<c.d AND r.cutoff<c.m+interval '2 months'
  ORDER BY r.reference_date DESC,r.delivery_date DESC,r.version DESC,r.cutoff DESC LIMIT 1
  ) r ON r.vp>0
 ), fi_divs AS (
@@ -139,7 +139,7 @@ WITH calendar AS MATERIALIZED (
  WHERE dataset='DIVIDENDS' AND x->>'type'='Rendimento' AND x->>'payment_date' IS NOT NULL
 ), fi_signals AS (
  SELECT o.m,o.ticker,o.close/o.vp AS pvp,o.liq,sum(v.amount)/o.close AS dy
- FROM fi_obs o JOIN fi_divs v ON v.ticker=o.ticker AND v.paid<o.d AND v.paid>=o.d-interval '12 fi_months'
+ FROM fi_obs o JOIN fi_divs v ON v.ticker=o.ticker AND v.paid<o.d AND v.paid>=o.d-interval '12 months'
  GROUP BY 1,2,3,4,o.close HAVING count(*)>=10 AND bool_and(v.adjusted='false' AND v.amount>0)
 ), fi_eligible AS (
  SELECT *,least(1,greatest(0,(log(10,liq)-4.7)/2.8)) AS quality,CASE WHEN dy<=.12 THEN 1 ELSE greatest(.1,1-(dy*100-12)/10) END AS sustain
