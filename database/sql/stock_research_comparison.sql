@@ -1,0 +1,109 @@
+-- Experimental stock comparison, not a point-in-time verified total return.
+-- Vendor quarterly ratios are retrospective. Use 120-day lag plus CVM filing
+-- corroboration, candidate identity, and prior-month price/liquidity.
+WITH prices AS (
+ SELECT e.ticker,(x->>'date')::date AS d,(x->>'close')::numeric AS close,(x->>'adjusted_close')::numeric AS adj,(x->>'liquidity_21_sessions')::numeric AS liq
+ FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x WHERE dataset='MONTHLY_PRICE'
+), months AS (
+ SELECT (x->>'date')::date AS d,date_trunc('month',(x->>'date')::date)::date AS m
+ FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x
+ WHERE dataset='MONTHLY_BENCHMARK' AND ticker='IBOV' AND (x->>'date')::date>=date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')-interval '13 months' AND (x->>'date')::date<date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')
+), ids AS (
+ SELECT ticker,min(cnpj) AS cnpj FROM scope3_market_internal.asset_identity_links
+ WHERE asset_type='stocks' AND identity_status IN ('CANDIDATE','ISIN_MATCH') GROUP BY ticker HAVING count(DISTINCT cnpj)=1
+), closes AS (
+ SELECT i.ticker,m.m,m.d,p.adj,prior.close,prior.liq,i.cnpj
+ FROM ids i CROSS JOIN months m JOIN prices p ON p.ticker=i.ticker AND p.d=m.d
+ JOIN prices prior ON prior.ticker=i.ticker AND prior.d>=m.m-interval '1 month' AND prior.d<m.m
+ WHERE p.adj>0 AND prior.close>0 AND prior.liq>0
+), reports AS (
+ SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
+ FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
+ WHERE dataset='HISTORICAL_FUNDAMENTALS'
+), selected AS (
+ SELECT c.*,r.h,r.ref,official.layout FROM closes c
+ JOIN LATERAL (SELECT h,ref FROM reports r WHERE r.ticker=c.ticker AND r.ref<=c.d-120 ORDER BY r.ref DESC LIMIT 1) r ON true
+ JOIN LATERAL (SELECT s.payload->>'accounting_layout' AS layout FROM scope3_market_internal.history_research_rows s
+ JOIN scope3_market_internal.history_research_batches b USING(batch_id)
+ WHERE b.kind='stocks' AND s.entity=c.cnpj AND s.delivery_date<c.d AND s.reference_date=r.ref
+ ORDER BY s.delivery_date DESC,s.version DESC LIMIT 1) official ON true
+), cash AS (
+ SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted
+ FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'payments') x
+ WHERE dataset='DIVIDENDS' AND x->>'type' IN ('Dividendo','JCP','Juros Sobre Capital Próprio','Juros sobre Capital Próprio') AND x->>'payment_date' IS NOT NULL
+), metrics AS (
+ SELECT s.m,s.ticker,s.liq,s.layout,s.close,
+ (h->>'lpa')::numeric AS lpa,(h->>'vpa')::numeric AS vpa,
+ s.close/nullif((h->>'lpa')::numeric,0) AS pl,s.close/nullif((h->>'vpa')::numeric,0) AS pvp,
+ (h->>'ev_ebit')::numeric AS ev_ebit,(h->>'ev_ebitda')::numeric AS ev_ebitda,
+ (h->>'roic')::numeric AS roic,(h->>'roe')::numeric AS roe,
+ (h->>'net_margin')::numeric/100 AS margin,(h->>'net_debt_ebitda')::numeric AS debt_ebitda,
+ (h->>'debt_equity')::numeric AS debt_equity,(h->>'dividend_payout')::numeric/100 AS payout,
+ (h->>'shares_outstanding')::numeric*s.close AS market_cap,
+ CASE WHEN d.valid THEN d.amount/s.close END AS dy
+ FROM selected s LEFT JOIN LATERAL (SELECT sum(amount) AS amount,bool_and(adjusted='false' AND amount>0) AS valid FROM cash
+ WHERE ticker=s.ticker AND paid<s.d AND paid>=s.d-interval '12 months') d ON true
+), spreadsheet_magic AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY ev_ebit)+rank() OVER(PARTITION BY m ORDER BY roic DESC)) AS score,liq
+ FROM metrics WHERE ev_ebit>0 AND roic>0
+), spreadsheet_graham AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY pl)+rank() OVER(PARTITION BY m ORDER BY pvp)) AS score,liq
+ FROM metrics WHERE pl>0 AND pvp>0
+), greenblatt AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY ev_ebit)+rank() OVER(PARTITION BY m ORDER BY roic DESC)) AS score,liq
+ FROM metrics WHERE ev_ebit>0 AND roic>0 AND layout IS NOT NULL AND layout<>'FINANCIAL'
+), value_rank AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY ev_ebitda)+rank() OVER(PARTITION BY m ORDER BY pvp)) AS score,liq
+ FROM metrics WHERE ev_ebitda>0 AND pvp>0
+), quality AS (
+ SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY roe DESC)+rank() OVER(PARTITION BY m ORDER BY roic DESC)) AS score,liq
+ FROM metrics WHERE margin>.10 AND debt_ebitda<2 AND roe IS NOT NULL AND roic IS NOT NULL
+), scores AS (
+ SELECT m,ticker,'planilha:magic' AS model,score FROM spreadsheet_magic WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'planilha:greenblatt',score FROM spreadsheet_magic WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'planilha:graham',score FROM spreadsheet_graham WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'teorico:greenblatt',score FROM greenblatt WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'teorico:valor',score FROM value_rank WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'teorico:rentabilidade',score FROM quality WHERE liq>=500000
+ UNION ALL SELECT m,ticker,'teorico:graham',sqrt(22.5*lpa*vpa)/close-1 FROM metrics WHERE liq>=500000 AND pl>0 AND pl<=15 AND pvp>0 AND pvp<=1.5 AND lpa>0 AND vpa>0
+ UNION ALL SELECT m,ticker,'teorico:bazin',dy/.06-1 FROM metrics WHERE liq>=500000 AND debt_equity<.5 AND dy>.06 AND dy<=.30
+ UNION ALL SELECT m,ticker,'teorico:dividendos',dy FROM metrics WHERE liq>=500000 AND dy>.06 AND dy<=.30 AND payout BETWEEN .30 AND .80
+ UNION ALL SELECT m,ticker,'teorico:gordon',dy/.07-1 FROM metrics WHERE liq>=500000 AND dy>.07 AND dy<=.30
+ UNION ALL SELECT m,ticker,'teorico:small_caps',-pl FROM metrics WHERE liq>=500000 AND market_cap>0 AND market_cap<2000000000 AND pl>0
+), ranked AS (
+ SELECT *,row_number() OVER(PARTITION BY model,m ORDER BY score DESC,ticker) AS pos,count(*) OVER(PARTITION BY model,m) AS universe FROM scores
+), picks AS (
+ SELECT model,m,ticker,pos,universe,(11-pos)::numeric/55 AS weight FROM ranked WHERE pos<=10 AND universe>=10
+), bm AS (
+ SELECT a.m AS start_m,b.m AS end_m,exp(sum(ln(1+r.value/100))) AS factor,count(*) AS sessions
+ FROM months a JOIN months b ON b.m=a.m+interval '1 month'
+ JOIN scope3_market_internal.financial_reference_rates r ON r.series='SGS12' AND r.unit='percent_daily' AND r.observation_date>a.d AND r.observation_date<=b.d
+ GROUP BY 1,2
+), dynamic_month AS (
+ SELECT s.model,s.m,count(*) AS n,sum(s.weight*p1.adj/p0.adj) AS factor
+ FROM picks s JOIN months a ON a.m=s.m JOIN months b ON b.m=a.m+interval '1 month'
+ JOIN prices p0 ON p0.ticker=s.ticker AND p0.d=a.d AND p0.adj>0
+ JOIN prices p1 ON p1.ticker=s.ticker AND p1.d=b.d AND p1.adj>0
+ GROUP BY 1,2
+), initial AS (
+ SELECT s.* FROM picks s WHERE s.m=(SELECT min(m) FROM months)
+), fixed_nav AS (
+ SELECT s.model,b.m,count(*) AS n,sum(s.weight*p1.adj/p0.adj) AS nav
+ FROM initial s JOIN months a ON a.m=s.m CROSS JOIN months b
+ JOIN prices p0 ON p0.ticker=s.ticker AND p0.d=a.d AND p0.adj>0
+ JOIN prices p1 ON p1.ticker=s.ticker AND p1.d=b.d AND p1.adj>0
+ GROUP BY 1,2
+), summary AS (
+ SELECT model,count(DISTINCT m) AS ranking_months,min(universe) AS min_eligible FROM picks GROUP BY 1
+), perf AS (
+ SELECT s.model,s.ranking_months,s.min_eligible, f.m AS month,f.n AS fixed_n,f.nav,
+ d.n AS dynamic_n,d.factor AS dynamic_factor,b.factor AS cdi_factor,b.sessions
+ FROM summary s JOIN fixed_nav f ON f.model=s.model
+ LEFT JOIN dynamic_month d ON d.model=s.model AND d.m=f.m-interval '1 month'
+ LEFT JOIN bm b ON b.end_m=f.m
+)
+SELECT model,to_char(month,'YYYY-MM') AS month,ranking_months,min_eligible,fixed_n,
+ CASE WHEN fixed_n=10 THEN round(nav,10) END AS fixed_nav,
+ dynamic_n,CASE WHEN dynamic_n=10 THEN round(dynamic_factor,10) END AS dynamic_factor,
+ round(cdi_factor,10) AS cdi_factor,sessions
+ FROM perf ORDER BY model,month
