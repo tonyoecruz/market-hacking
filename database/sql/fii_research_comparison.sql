@@ -42,9 +42,17 @@ WITH prices AS (
 ), bazin AS (
  SELECT m,ticker,'bazin_fii' AS model,.35*coalesce((dy-min(dy) OVER(PARTITION BY m))/nullif(max(dy) OVER(PARTITION BY m)-min(dy) OVER(PARTITION BY m),0),.5)+.30*quality+.20*sustain+.15*greatest(0,1-greatest(.75-pvp,pvp-1.15,0)/.30) AS score
  FROM eligible WHERE liq>500000 AND dy>.06
+), ai_inputs AS (
+ SELECT m,ticker,
+   greatest(0,least(100,100*(1-abs(pvp-.85)/.65))) AS value,
+   least(1,dy/.10)*100*(1-least(.10,greatest(0,dy-.10))/.10*.75) AS income,
+   (rank() OVER(PARTITION BY m ORDER BY liq)+(count(*) OVER(PARTITION BY m,liq)-1)/2.0-.5)/count(*) OVER(PARTITION BY m)*100 AS liquidity
+ FROM eligible WHERE liq>=500000 AND pvp BETWEEN .4 AND 1.5 AND dy BETWEEN .01 AND .20
+), ai AS (
+ SELECT m,ticker,'estrategia_ia' AS model,round(.90*(.30*value+.30*income+.20*liquidity),2) AS score FROM ai_inputs
 ), ranked AS (
  SELECT *,row_number() OVER(PARTITION BY model,m ORDER BY score DESC,ticker) AS pos,count(*) OVER(PARTITION BY model,m) AS universe
- FROM (SELECT * FROM magic UNION ALL SELECT * FROM discount UNION ALL SELECT * FROM bazin) s
+ FROM (SELECT * FROM magic UNION ALL SELECT * FROM discount UNION ALL SELECT * FROM bazin UNION ALL SELECT * FROM ai) s
 ), picks AS (
  SELECT model,m,ticker,pos,universe,(11-pos)::numeric/55 AS weight FROM ranked WHERE pos<=10 AND universe>=10
 ), bm AS (
