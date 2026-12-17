@@ -25,15 +25,18 @@ WITH prices AS MATERIALIZED (
  FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
  WHERE b.kind='stocks'
 ), selected AS MATERIALIZED (
- SELECT c.*,r.h,r.ref,official.layout FROM closes c
- JOIN LATERAL (SELECT h,ref FROM reports r WHERE r.ticker=c.ticker AND r.ref<=c.d-120 ORDER BY r.ref DESC LIMIT 1) r ON true
- JOIN LATERAL (SELECT s.layout FROM official_reports s
- WHERE s.entity=c.cnpj AND s.delivery_date<c.d AND s.reference_date=r.ref
- ORDER BY s.delivery_date DESC,s.version DESC LIMIT 1) official ON true
+ SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout
+ FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-120
+ JOIN official_reports o ON o.entity=c.cnpj AND o.reference_date=r.ref AND o.delivery_date<c.d
+ ORDER BY c.ticker,c.m,r.ref DESC,o.delivery_date DESC,o.version DESC
 ), cash AS MATERIALIZED (
  SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'payments') x
  WHERE dataset='DIVIDENDS' AND x->>'type' IN ('Dividendo','JCP','Juros Sobre Capital Próprio','Juros sobre Capital Próprio') AND x->>'payment_date' IS NOT NULL
+), dividends AS MATERIALIZED (
+ SELECT s.ticker,s.m,sum(c.amount) AS amount,bool_and(c.adjusted='false' AND c.amount>0) AS valid
+ FROM selected s JOIN cash c ON c.ticker=s.ticker AND c.paid<s.d AND c.paid>=s.d-interval '12 months'
+ GROUP BY s.ticker,s.m
 ), metrics AS MATERIALIZED (
  SELECT s.m,s.ticker,s.liq,s.layout,s.close,
  (h->>'lpa')::numeric AS lpa,(h->>'vpa')::numeric AS vpa,
@@ -44,8 +47,7 @@ WITH prices AS MATERIALIZED (
  (h->>'debt_equity')::numeric AS debt_equity,(h->>'dividend_payout')::numeric/100 AS payout,
  (h->>'shares_outstanding')::numeric*s.close AS market_cap,
  CASE WHEN d.valid THEN d.amount/s.close END AS dy
- FROM selected s LEFT JOIN LATERAL (SELECT sum(amount) AS amount,bool_and(adjusted='false' AND amount>0) AS valid FROM cash
- WHERE ticker=s.ticker AND paid<s.d AND paid>=s.d-interval '12 months') d ON true
+ FROM selected s LEFT JOIN dividends d ON d.ticker=s.ticker AND d.m=s.m
 ), spreadsheet_magic AS (
  SELECT m,ticker,-(rank() OVER(PARTITION BY m ORDER BY ev_ebit)+rank() OVER(PARTITION BY m ORDER BY roic DESC)) AS score,liq
  FROM metrics WHERE ev_ebit>0 AND roic>0
