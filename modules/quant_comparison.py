@@ -31,7 +31,14 @@ def metrics(factors,cdi,ibov=None,turn=None):
     vol=stdev([f-1 for f in factors])*sqrt(12) if n>1 else None
     sd=stdev(excess) if n>1 else 0
     sharpe=mean(excess)*sqrt(12)/sd if sd>1e-12 else None
-    return {"return_pct":pct(ret),"cagr_pct":pct(nav**(12/n)-1),
+    beta=alpha=None
+    if ibov and len(ibov)==n and n>=3 and all(positive(x) for x in ibov):
+        bx=[x-b for x,b in zip(ibov,cdi)]
+        vx=sum((x-mean(bx))**2 for x in bx)
+        if vx>1e-12:
+            beta=sum((x-mean(bx))*(y-mean(excess)) for x,y in zip(bx,excess))/vx
+            alpha=12*(mean(excess)-beta*mean(bx))
+    return {"alpha_ibov_annual_pct":pct(alpha) if alpha is not None else None,"beta_ibov":round(beta,5) if beta is not None else None,"return_pct":pct(ret),"cagr_pct":pct(nav**(12/n)-1),
         "cdi_pct":pct(c),"pct_cdi":round(100*ret/c,4) if c>0 else None,
         "excess_cdi_pp":pct(ret-c),"excess_ibov_pp":pct(ret-(prod(ibov)-1)) if ibov and len(ibov)==n and all(positive(x) for x in ibov) else None,
         "drawdown_pct":pct(dd),"volatility_pct":pct(vol) if vol is not None else None,
@@ -138,6 +145,8 @@ def walk_forward(paths,market,cdi,fee,start):
         target={}
         for key in chosen:
             for t,w in paths[key]["targets"][i].items():target[t]=target.get(t,0)+w/2
+        target=dict(sorted(target.items(),key=lambda x:(-x[1],x[0]))[:10])
+        den=sum(target.values());target={t:w/den for t,w in target.items()}
         old=sum(h.values()) if h else 1.
         h,tx,cost=trade(h,target,fee)
         began=True
@@ -184,7 +193,6 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
         if r["model"] in ranks and r["eligible"]>=10:
             ranks[r["model"]][r["month"]]=list(r["picks"])
     paths={(m,f,p):simulate(ranks[m],market,f,p,fee) for m in ranks if m!="estrategia_ia" for f,p in CONFIGS}
-    gross_paths={(m,f,p):simulate(ranks[m],market,f,p,0) for m in ranks if m!="estrategia_ia" for f,p in CONFIGS}
     rows=[]
     for model in ranks:
         matrix=[]
@@ -204,7 +212,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
             m=metrics(r["factors"],cdi[i:i+3])
             entry.append({"entry":dates[i],"return_pct":m["return_pct"] if m else None,"beat_cdi":m["excess_cdi_pp"]>0 if m else None})
         rows.append({"model":"estrategia_ia_legado" if model=="estrategia_ia" else model,"metrics":score,"gross":metrics(gross["factors"],bench,ib),
-            "points":line(net["factors"],window),"matrix":matrix,"rolling":rolling(full["factors"],cdi),"entry_sensitivity":entry,"complete_months":sum(positive(f) for f in net["factors"])})
+            "points":line(net["factors"],window),"gross_points":line(gross["factors"],window),"matrix":matrix,"rolling":rolling(full["factors"],cdi),"entry_sensitivity":entry,"complete_months":sum(positive(f) for f in net["factors"])})
     ai=walk_forward(paths,market,cdi,fee,start)
     # Gross version uses identical chosen net-trained targets, not re-selection on gross history.
     ai_gross=walk_forward(paths,market,cdi,0,start)
@@ -216,7 +224,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
         partial={"from":window[a],"to":window[b],"months":b-a,"metrics":metrics(ai["factors"][a:b],bench[a:b],ib[a:b],ai["turn"][a:b])}
     ai_full=walk_forward(paths,market,cdi,fee,0)
     rows.append({"model":"estrategia_ia","metrics":complete,"gross":metrics(ai_gross["factors"],bench,ib),"points":line(ai["factors"],window,True),
-        "partial":partial,"choices":ai["choices"],"matrix":[],"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual)})
+        "gross_points":line(ai_gross["factors"],window,True),"partial":partial,"choices":ai["choices"],"matrix":[],"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual)})
     for r in rows:
         good=[m for m in r["matrix"] if m["net"] and m["net"]["sharpe"] is not None]
         best=max(good,key=lambda m:m["net"]["sharpe"]) if good else None
@@ -230,7 +238,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
         "window":window,"rows":rows,"benchmarks":[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib)},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}],
         "fees":{"b3_per_side_pct":pct(FEE),"slippage_per_side_pct":spread_bps/100,"ir_status":"UNAVAILABLE_WITHOUT_TAX_LOTS_AND_NOTIONAL"},
         "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
-        "limitations":["Resultados líquidos apenas de custos estimados de negociação, antes de IR. Sem liquidação final, sem aporte fixo.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha exibido é diferença acumulada, não alpha de regressão.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; mistura posições em pesos iguais. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto e IBOV fechamento do fornecedor; sem comparação líquida tributária.","Rebalanceamento padrão mensal com retenção; matriz usa as seis combinações, sem eleger vencedor retrospectivo para a linha principal."]}
+        "limitations":["Resultados líquidos apenas de custos estimados de negociação, antes de IR. Sem liquidação final, sem aporte fixo.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto e IBOV fechamento do fornecedor; sem comparação líquida tributária.","Rebalanceamento padrão mensal com retenção; matriz usa as seis combinações, sem eleger vencedor retrospectivo para a linha principal."]}
 
 def load(engine,kind,months,spread_bps):
     from sqlalchemy import text
