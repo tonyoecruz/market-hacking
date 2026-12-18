@@ -302,7 +302,13 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
 
 def load(engine,kind,months,spread_bps,execution_mode="proxy"):
     from sqlalchemy import text
-    if kind not in MODELS or execution_mode not in ("proxy","d1"):raise ValueError("unknown kind or execution mode")
+    if kind not in MODELS or execution_mode not in ("proxy","d1","d1_pit"):raise ValueError("unknown kind or execution mode")
+    # Historical Bolsai ratios have no dated version provenance, and the CVM
+    # accounting snapshots do not verify market metrics. A strict mode must
+    # not silently use those vendor values or invent a replacement formula.
+    if execution_mode=="d1_pit" and kind=="stocks":
+        return {"status":"INSUFFICIENT_DATA","available_months":0,"requested_months":months,
+                "execution_mode":"d1_pit","reason":"Modo CVM estrito: versão histórica dos índices Bolsai não comprovada. Nenhuma estratégia de ações liberada neste modo."}
     with engine.begin() as c:
         c.execute(text("SET LOCAL statement_timeout = '25s'"))
         c.execute(text("SET LOCAL jit = off"))
@@ -327,11 +333,11 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy"):
             rates=dict(c.execute(text("""SELECT observation_date::text,value FROM scope3_market_internal.financial_reference_rates
                 WHERE series='SGS12' AND unit='percent_daily'""")).all())
             market=build_market(evidence.pop("IBOV",None),evidence,signals,rates)
-    if execution_mode=="d1":
+    if execution_mode in ("d1","d1_pit"):
         if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or not signals or market[-1]["signal_date"]!=signals[-1] or market[0]["signal_date"]!=signals[0]:
             return {"status":"INSUFFICIENT_DATA","available_months":0,"requested_months":months,"execution_mode":"d1","reason":"Calendário D+1 ainda incompleto."}
         result=evaluate(kind,ranks,market,months,spread_bps)
-        result["execution_mode"]="d1"
+        result["execution_mode"]=execution_mode
         if result["status"]=="EXPLORATORY_ONLY":
             result["execution_dates"]=[{"month":r["month"],"signal_date":r["signal_date"],"execution_date":r["execution_date"],"covered_prices":len(r["prices"])} for r in market[-(months+1):]]
             result["audit"]["execution"]="ATENÇÃO — execução simulada no fechamento D+1 pela série diária do fornecedor, sem substituição de data; calendário B3 e preços ainda não certificados independentemente."
