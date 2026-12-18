@@ -64,6 +64,29 @@ class QuantTests(unittest.TestCase):
         self.assertEqual(retain["choices"][0],reset["choices"][0])
         self.assertGreater(metrics(retain["factors"],cdi[6:])["return_pct"],metrics(reset["factors"],cdi[6:])["return_pct"])
 
+    def test_d1_training_excludes_return_ending_after_signal(self):
+        rows,market=fixture()
+        for i,m in enumerate(market):
+            m["signal_date"]=m["month"]+"-28"
+            m["execution_date"]=("2026-02" if i==12 else market[i+1]["month"])+"-01"
+        paths={}
+        for model in ("planilha:magic","planilha:graham"):
+            ranks={r["month"]:r["picks"] for r in rows if r["model"]==model}
+            paths[(model,1,"retain")]=simulate(ranks,market,1,"retain",.0013)
+        cdi=[1.009]*12
+        first=walk_forward(paths,market,cdi,.0013,0)
+        self.assertIsNone(first["choices"][6])
+        self.assertIsNotNone(first["choices"][7])
+        self.assertLess(first["choices"][7]["training_end"],first["choices"][7]["signal_date"])
+        # Both the post-signal candidate mark and the execution-day target drift
+        # are unavailable when the model is selected.
+        for p in paths.values():
+            p["factors"][6:]=[.2]*6
+            p["targets"][7]={"UNAVAILABLE":1}
+        second=walk_forward(paths,market,cdi,.0013,0)
+        self.assertEqual(first["choices"][7],second["choices"][7])
+        self.assertEqual(first["factors"][7],second["factors"][7])
+
     def test_rolling(self):
         r=rolling([1.02]*12,[1.01]*12)
         self.assertEqual(r["3"]["windows"],10)
