@@ -25,6 +25,7 @@ jobs:
       - run: node --check static/js/strategy_lab.js
       - run: node --check static/js/quant_comparison.js
       - run: python -m unittest discover -s tests -p test_quant_comparison.py
+      - run: python -m unittest discover -s tests -p test_quant_execution_evidence.py
       - run: python -m unittest discover -s tests -p test_strategy_backtest.py
       - run: python -m unittest discover -s tests -p test_total_return_engine.py
       - run: python -m unittest discover -s tests -p test_corporate_action_normalization.py
