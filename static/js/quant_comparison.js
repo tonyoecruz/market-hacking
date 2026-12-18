@@ -10,10 +10,11 @@ document.addEventListener("DOMContentLoaded",()=>{
  const select=(options)=>{const s=el("select",null,"bg-gray-900 text-white border border-gray-600 rounded p-2");for(const [v,l] of options){const o=el("option",l);o.value=v;s.append(o);}return s;};
  const period=select([[3,"3 meses"],[12,"12 meses"],[36,"36 meses"],[60,"60 meses"]]);period.value="12";
  const spread=select([[5,"0,05% por ponta"],[10,"0,10% por ponta"],[15,"0,15% por ponta"]]);spread.value="10";
+ const executionMode=select([["d1","D+1 — fechamento seguinte"],["proxy","Pesquisa anterior — fechamento mensal"]]);executionMode.value="d1";
  const basis=select([["net","Líquido de negociação, antes de IR"],["gross","Bruto"]]);
  const run=el("button","Comparar e Otimizar Estratégias","bg-emerald-900 text-emerald-300 font-bold rounded px-4 py-3");
  run.type="button";
- controls.append(run,el("span","Janela:"),period,el("span","Slippage:"),spread,basis);host.append(controls);
+ controls.append(run,el("span","Janela:"),period,el("span","Execução:"),executionMode,el("span","Slippage:"),spread,basis);host.append(controls);
  const body=el("div");host.append(body);
  // Keep the previous comparison accessible as historical research, not the new engine.
  btn.textContent="Consultar pesquisa histórica anterior";
@@ -27,11 +28,11 @@ document.addEventListener("DOMContentLoaded",()=>{
  }
  function render(){
   body.replaceChildren();if(!data)return;
-  if(data.status==="INSUFFICIENT_DATA"){body.append(el("p","Janela indisponível nesta categoria: "+data.available_months+" meses de rankings reconstruíveis.","text-yellow-300"));return;}
+  if(data.status==="INSUFFICIENT_DATA"){body.append(el("p","Janela indisponível nesta categoria: "+data.available_months+" meses de rankings reconstruíveis. "+(data.reason||""),"text-yellow-300"));return;}
   const gross=basis.value==="gross",metric=r=>gross?(r.gross||((r.model==="CDI"||r.model==="IBOV")?r.metrics:null)):r.metrics;
   const rows=[...data.rows].sort((a,b)=>(metric(b)?.sharpe??-Infinity)-(metric(a)?.sharpe??-Infinity)||a.model.localeCompare(b.model));
   body.append(el("h3","Comparativo quantitativo | "+data.window[0]+" — "+data.window.at(-1),"text-lg font-semibold text-white"));
-  body.append(el("p","Pesquisa experimental. Nenhuma homologação D+1 ou retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco. Em ETFs, a janela de 36 meses cobre o Sharpe, não todos os modelos.","text-sm text-yellow-300 my-2"));
+  body.append(el("p",(data.execution_mode==="d1"?"Execução simulada em D+1; calendário e preços ainda não certificados independentemente. ":"Pesquisa experimental no fechamento mensal. ")+"Nenhuma homologação de retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco. Em ETFs, a janela de 36 meses cobre o Sharpe, não todos os modelos.","text-sm text-yellow-300 my-2"));
   const graph=el("div",null,"border border-gray-700 rounded p-3 overflow-x-auto");
   body.append(graph);
   const all=[...rows,...data.benchmarks],series=all.map((r,i)=>({r,c:r.model==="CDI"?"#f3f4f6":r.model==="IBOV"?"#94a3b8":r.model==="estrategia_ia"?"#00e676":colors[i%colors.length],points:gross?(r.gross_points||r.points):r.points}));
@@ -60,6 +61,7 @@ document.addEventListener("DOMContentLoaded",()=>{
    if(["CDI","IBOV"].includes(r.model)){detail.append(el("p","Referência: "+fmt(r.metrics?.return_pct)));return;}
    for(const [k,label] of [["lookahead","Look-ahead"],["survivorship","Survivorship"],["execution","Execução D+1"],["total_return","Retorno total"]])detail.append(el("p",label+": "+data.audit[k],"text-yellow-300 text-sm mt-2"));
    const m=metric(r),n=r.metrics;
+   if(data.execution_dates?.length)detail.append(table(["Sinal","Execução / avaliação D+1","Ativos com preço exato"],data.execution_dates.map(a=>[a.signal_date,a.execution_date,String(a.covered_prices)])));
    if(r.coverage_reason)detail.append(el("p",r.coverage_reason,"text-yellow-300 mt-2"));
    if(r.partial&&!n)detail.append(el("p","IA: trecho fora da amostra "+r.partial.from+" — "+r.partial.to+" ("+r.partial.months+" meses), retorno "+fmt(r.partial.metrics?.return_pct)+". Não comparável à janela integral.","text-yellow-300 mt-3"));
    detail.append(table(["Métrica","Bruto","Líquido antes de IR"],[["Retorno acumulado",fmt(r.gross?.return_pct),fmt(n?.return_pct)],["CAGR",fmt(r.gross?.cagr_pct),fmt(n?.cagr_pct)],["% CDI",fmt(r.gross?.pct_cdi),fmt(n?.pct_cdi)],["Alpha Jensen anualizado",fmt(r.gross?.alpha_ibov_annual_pct),fmt(n?.alpha_ibov_annual_pct)],["Excesso sobre IBOV (p.p.)",fmt(r.gross?.excess_ibov_pp,""),fmt(n?.excess_ibov_pp,"")],["Drawdown mensal",fmt(r.gross?.drawdown_pct),fmt(n?.drawdown_pct)],["Volatilidade anualizada",fmt(r.gross?.volatility_pct),fmt(n?.volatility_pct)],["Sharpe",fmt(r.gross?.sharpe,""),fmt(n?.sharpe,"")],["Turnover anual",fmt(r.gross?.turnover_annual_pct),fmt(n?.turnover_annual_pct)]]));
@@ -69,7 +71,7 @@ document.addEventListener("DOMContentLoaded",()=>{
    else detail.append(el("p","IA: frequência e troca são selecionadas no treinamento; consulte as decisões abaixo.","text-gray-400"));
    detail.append(el("h5","Consistência em janelas móveis","font-semibold mt-4"),table(["Janela","Amostras válidas","Bateu CDI"],Object.entries(r.rolling||{}).map(([k,v])=>[k+" meses",String(v.windows),fmt(v.beat_pct)])));
    if(r.entry_sensitivity?.length)detail.append(el("h5","Sensibilidade de entrada — reinício de carteira por 3 meses","font-semibold mt-4"),table(["Entrada","Retorno","CDI"],r.entry_sensitivity.map(v=>[v.entry,fmt(v.return_pct),v.beat_cdi==null?"—":v.beat_cdi?"Superou":"Não superou"])));
-   if(r.choices?.length)detail.append(el("h5","Decisões walk-forward — somente treino anterior","font-semibold mt-4"),table(["Entrada","Treino","Modelos / frequência / troca"],r.choices.filter(Boolean).map(v=>[v.entry,v.training_start+" a "+v.training_end,v.models.map(s=>name(s.model)+" / "+s.frequency+"m / "+s.policy).join(" + ")])));
+   if(r.choices?.length)detail.append(el("h5","Decisões walk-forward — somente treino anterior","font-semibold mt-4"),table(["Entrada","Treino","Modelos / frequência / troca"],r.choices.filter(Boolean).map(v=>[(v.signal_date||v.entry)+(v.execution_date?" → "+v.execution_date:""),v.training_start+" a "+v.training_end,v.models.map(s=>name(s.model)+" / "+s.frequency+"m / "+s.policy).join(" + ")])));
    detail.append(el("h5","Resumo crítico","font-semibold mt-4"));for(const s of r.critique||[])detail.append(el("p",s,"text-sm text-gray-300 mt-1"));draw();
   }
   draw();inspect(rows.find(r=>r.model===chosen)||rows.find(r=>r.model==="estrategia_ia")||rows[0]);
@@ -77,9 +79,9 @@ document.addEventListener("DOMContentLoaded",()=>{
  }
  async function fetchResults(){
   const id=++generation;run.disabled=true;body.textContent="Executando backtest comparativo…";
-  try{const res=await fetch("/api/strategy-lab/quant/"+encodeURIComponent(btn.dataset.kind)+"?months="+period.value+"&spread_bps="+spread.value,{credentials:"same-origin",cache:"no-store"});if(!res.ok)throw Error(String(res.status));const x=await res.json();if(id!==generation)return;data=x;render();}
+  try{const res=await fetch("/api/strategy-lab/quant/"+encodeURIComponent(btn.dataset.kind)+"?months="+period.value+"&spread_bps="+spread.value+"&execution_mode="+executionMode.value,{credentials:"same-origin",cache:"no-store"});if(!res.ok)throw Error(String(res.status));const x=await res.json();if(id!==generation)return;data=x;render();}
   catch(e){if(id===generation)body.textContent="Não foi possível executar o motor quantitativo ("+e.message+"). A pesquisa anterior permanece acessível.";}
   finally{if(id===generation)run.disabled=false;}
  }
- run.addEventListener("click",fetchResults);period.addEventListener("change",()=>{if(data)fetchResults();});spread.addEventListener("change",()=>{if(data)fetchResults();});basis.addEventListener("change",render);
+ run.addEventListener("click",fetchResults);period.addEventListener("change",()=>{if(data)fetchResults();});spread.addEventListener("change",()=>{if(data)fetchResults();});basis.addEventListener("change",render);executionMode.addEventListener("change",()=>{if(data)fetchResults();});
 });

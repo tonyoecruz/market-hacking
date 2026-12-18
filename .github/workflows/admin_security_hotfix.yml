@@ -185,6 +185,10 @@ jobs:
                       assert not response.json()["publication_allowed"]
                       assert "no-store" in response.headers["Cache-Control"]
                       load.assert_called_once_with(strategy_lab.db.engine,"fiis",3,15)
+                      load.reset_mock()
+                      assert client.get("/api/strategy-lab/quant/fiis?execution_mode=bad").status_code==400
+                      assert client.get("/api/strategy-lab/quant/fiis?execution_mode=d1&months=3&spread_bps=15").status_code==200
+                      load.assert_called_once_with(strategy_lab.db.engine,"fiis",3,15,execution_mode="d1")
           finally:
               app.dependency_overrides.clear()
           print("QUANT: authentication, owner gate, parameter validation and no-store passed")

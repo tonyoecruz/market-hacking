@@ -89,6 +89,7 @@ def advance(h,now,nxt):
 def simulate(ranks,market,freq,policy,fee,start=0,end=None):
     end=len(market)-1 if end is None else end
     h={};factors=[];turn=[];targets=[];costs=[];valid=True
+    signal_targets=[weights(ranks.get(market[start+((j-start)//freq)*freq]["month"],[])) for j in range(start,end)]
     for i in range(start,end):
         if not valid:
             factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
@@ -120,7 +121,7 @@ def simulate(ranks,market,freq,policy,fee,start=0,end=None):
         if h2 is None:
             valid=False;factors.append(None);turn.append(None);costs.append(None);continue
         factors.append(sum(h2.values())/old);turn.append(tx);costs.append(cost);h=h2
-    return {"factors":factors,"turn":turn,"targets":targets,"costs":costs}
+    return {"factors":factors,"turn":turn,"targets":targets,"signal_targets":signal_targets,"costs":costs}
 
 def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
     """Choose two distinct models on strictly preceding six realized months.
@@ -136,11 +137,14 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
             if h2 is not None:h=h2
             continue
         ranked=[]
-        if i>=TRAIN and not broken:
+        d1=bool(market[i].get("execution_date"))
+        train_end=i-1 if d1 else i
+        if train_end>=TRAIN and not broken:
             for (model,freq,candidate_policy),path in paths.items():
                 # Training ends at entry date, never uses factor i or later.
-                m=metrics(path["factors"][i-TRAIN:i],cdi[i-TRAIN:i])
-                if m and m["sharpe"] is not None and path["targets"][i] is not None:
+                m=metrics(path["factors"][train_end-TRAIN:train_end],cdi[train_end-TRAIN:train_end])
+                known=path["signal_targets"][i] if d1 else path["targets"][i]
+                if m and m["sharpe"] is not None and known is not None:
                     ranked.append((m["sharpe"],model,freq,candidate_policy))
         chosen=[]
         for _,model,freq,candidate_policy in sorted(ranked,key=lambda x:(-x[0],x[1],x[2],x[3])):
@@ -151,7 +155,7 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
             factors.append(None);turn.append(None);choices.append(None);costs.append(None);continue
         target={}
         for key in chosen:
-            for t,w in paths[key]["targets"][i].items():target[t]=target.get(t,0)+w/2
+            for t,w in paths[key]["signal_targets" if d1 else "targets"][i].items():target[t]=target.get(t,0)+w/2
         target=dict(sorted(target.items(),key=lambda x:(-x[1],x[0]))[:10])
         den=sum(target.values());target={t:w/den for t,w in target.items()}
         old=sum(h.values()) if h else 1.
@@ -167,7 +171,7 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
             else:h,tx,cost=trade(h,target,fee)
         else:h,tx,cost=trade(h,target,fee)
         began=True;last_rebalance=i
-        choices.append({"entry":market[i]["month"],"training_start":market[i-TRAIN]["month"],"training_end":market[i]["month"],"models":[{"model":m,"frequency":f,"policy":p} for m,f,p in chosen]})
+        choices.append({"entry":market[i]["month"],"training_start":market[train_end-TRAIN].get("execution_date",market[train_end-TRAIN]["month"]),"training_end":market[train_end].get("execution_date",market[train_end]["month"]),"signal_date":market[i].get("signal_date"),"execution_date":market[i].get("execution_date"),"models":[{"model":m,"frequency":f,"policy":p} for m,f,p in chosen]})
         h2=advance(h,market[i]["prices"],market[i+1]["prices"])
         if h2 is None:
             broken=True;factors.append(None);turn.append(None);costs.append(None);continue
@@ -280,9 +284,9 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
         "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
         "limitations":["Resultados líquidos apenas de custos estimados de negociação, antes de IR. Sem liquidação final, sem aporte fixo.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto e IBOV fechamento do fornecedor; sem comparação líquida tributária.","Rebalanceamento padrão mensal com retenção; matriz usa as seis combinações, sem eleger vencedor retrospectivo para a linha principal."]}
 
-def load(engine,kind,months,spread_bps):
+def load(engine,kind,months,spread_bps,execution_mode="proxy"):
     from sqlalchemy import text
-    if kind not in MODELS:raise ValueError("unknown kind")
+    if kind not in MODELS or execution_mode not in ("proxy","d1"):raise ValueError("unknown kind or execution mode")
     with engine.begin() as c:
         c.execute(text("SET LOCAL statement_timeout = '25s'"))
         c.execute(text("SET LOCAL jit = off"))
@@ -291,5 +295,27 @@ def load(engine,kind,months,spread_bps):
         tickers=sorted({t for r in ranks for t in (r["picks"] or [])})
         market_sql=(ROOT/"quant_market.sql").read_text()
         if kind=="etfs":market_sql=market_sql.replace("interval '13 months'","interval '37 months'")
-        market=c.execute(text(market_sql),{"tickers":tickers}).mappings().all()
+        if execution_mode=="proxy":
+            market=c.execute(text(market_sql),{"tickers":tickers}).mappings().all()
+        else:
+            from modules.quant_execution_evidence import build_market
+            evidence=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
+                WHERE dataset='EXECUTION_SESSIONS' AND (ticker='IBOV' OR ticker=ANY(:tickers))"""),{"tickers":tickers}).all())
+            benchmark=c.execute(text("""SELECT payload FROM scope3_market_internal.bolsai_pro_evidence
+                WHERE dataset='MONTHLY_BENCHMARK' AND ticker='IBOV'""")).scalar()
+            rank_months=sorted({r["month"] for r in ranks})
+            signals=sorted(x["date"] for x in (benchmark or {}).get("monthly",[]) if rank_months and rank_months[0]<=x["date"][:7]<=rank_months[-1])
+            rates=dict(c.execute(text("""SELECT observation_date::text,value FROM scope3_market_internal.financial_reference_rates
+                WHERE series='SGS12' AND unit='percent_daily'""")).all())
+            market=build_market(evidence.pop("IBOV",None),evidence,signals,rates)
+    if execution_mode=="d1":
+        if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or market[-1]["month"]!=rank_months[-1]:
+            return {"status":"INSUFFICIENT_DATA","available_months":0,"requested_months":months,"execution_mode":"d1","reason":"Calendário D+1 ainda incompleto."}
+        result=evaluate(kind,ranks,market,months,spread_bps)
+        result["execution_mode"]="d1"
+        if result["status"]=="EXPLORATORY_ONLY":
+            result["execution_dates"]=[{"month":r["month"],"signal_date":r["signal_date"],"execution_date":r["execution_date"],"covered_prices":len(r["prices"])} for r in market[-(months+1):]]
+            result["audit"]["execution"]="ATENÇÃO — execução simulada no fechamento D+1 pela série diária do fornecedor, sem substituição de data; calendário B3 e preços ainda não certificados independentemente."
+            result["limitations"].append("Datas do gráfico identificam o mês do sinal; retornos e benchmarks usam fechamentos D+1. Treino IA exclui o último intervalo que termina após o sinal; pesos candidatos são definidos pelos rankings anteriores ao fechamento D+1.")
+        return result
     return evaluate(kind,ranks,market,months,spread_bps)
