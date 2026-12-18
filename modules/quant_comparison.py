@@ -143,8 +143,8 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
                 if m and m["sharpe"] is not None and path["targets"][i] is not None:
                     ranked.append((m["sharpe"],model,freq,candidate_policy))
         chosen=[]
-        for _,model,freq,policy in sorted(ranked,key=lambda x:(-x[0],x[1],x[2],x[3])):
-            if model not in [c[0] for c in chosen]:chosen.append((model,freq,policy))
+        for _,model,freq,candidate_policy in sorted(ranked,key=lambda x:(-x[0],x[1],x[2],x[3])):
+            if model not in [c[0] for c in chosen]:chosen.append((model,freq,candidate_policy))
             if len(chosen)==2:break
         if len(chosen)!=2:
             if began:broken=True
