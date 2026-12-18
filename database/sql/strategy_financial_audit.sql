@@ -15,7 +15,7 @@ WITH price_rows AS MATERIALIZED (
 ), raw_checks AS (
  SELECT q.asset_type,q.ticker,b.close_per_unit AS official,q.close AS provider
  FROM scope3_market_internal.bolsai_quote_cache q JOIN scope3_market_internal.b3_daily_quotes b ON b.ticker=q.ticker AND b.trading_date=q.trade_date
- WHERE b.market_type='010' AND b.currency='R$' AND b.close_per_unit>0
+ WHERE b.market_type='010' AND b.currency='BRL' AND b.close_per_unit>0
 ), audit AS (
  SELECT s.asset_type,count(*) AS series_count,count(*) FILTER(WHERE months=13 AND rows=13) AS complete_year,
  count(*) FILTER(WHERE unchanged AND coalesce(d.payments,0)>0) AS identical_with_cash
