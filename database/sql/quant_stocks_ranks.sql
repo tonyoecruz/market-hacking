@@ -1,13 +1,15 @@
 -- Experimental stock comparison, not a point-in-time verified total return.
 -- Vendor quarterly ratios are retrospective. Use 45-day interim/90-day annual lag plus CVM filing
 -- corroboration, candidate identity, and prior-month price/liquidity.
+-- Batch boundaries are inclusive/exclusive month starts; retain prior-month inputs.
 WITH prices AS MATERIALIZED (
  SELECT e.ticker,(x->>'date')::date AS d,(x->>'close')::numeric AS close,(x->>'adjusted_close')::numeric AS adj,(x->>'liquidity_21_sessions')::numeric AS liq
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x WHERE dataset='MONTHLY_PRICE'
+ AND (x->>'date')::date>=CAST(:batch_start AS date)-interval '1 month' AND (x->>'date')::date<CAST(:batch_end AS date)
 ), months AS (
  SELECT (x->>'date')::date AS d,date_trunc('month',(x->>'date')::date)::date AS m
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x
- WHERE dataset='MONTHLY_BENCHMARK' AND ticker='IBOV' AND (x->>'date')::date>=date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')-interval '13 months' AND (x->>'date')::date<date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')
+ WHERE dataset='MONTHLY_BENCHMARK' AND ticker='IBOV' AND (x->>'date')::date>=CAST(:batch_start AS date) AND (x->>'date')::date<CAST(:batch_end AS date)
 ), ids AS (
  SELECT ticker,min(cnpj) AS cnpj FROM scope3_market_internal.asset_identity_links
  WHERE asset_type='stocks' AND identity_status IN ('CANDIDATE','ISIN_MATCH') GROUP BY ticker HAVING count(DISTINCT cnpj)=1
@@ -19,11 +21,13 @@ WITH prices AS MATERIALIZED (
 ), reports AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
- WHERE dataset='HISTORICAL_FUNDAMENTALS'
+ WHERE dataset='HISTORICAL_FUNDAMENTALS' AND (x->>'reference_date')::date<CAST(:batch_end AS date)
 ), official_reports AS MATERIALIZED (
- SELECT s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
+ -- The same filing can be present in multiple research snapshots. Collapse identical rows
+ -- before joining; keep delivery date/version so point-in-time selection is unchanged.
+ SELECT DISTINCT s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
  FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
- WHERE b.kind='stocks'
+ WHERE b.kind='stocks' AND s.delivery_date<CAST(:batch_end AS date) AND s.reference_date<CAST(:batch_end AS date)
 ), growth_reports AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
@@ -39,6 +43,7 @@ WITH prices AS MATERIALIZED (
 ), dd AS MATERIALIZED (
  SELECT e.ticker,date_trunc('month',(x->>'date')::date)::date AS m,(x->>'queda_maximo')::numeric AS drawdown
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x WHERE e.dataset='MONTHLY_DRAWDOWN'
+ AND (x->>'date')::date>=CAST(:batch_start AS date)-interval '1 month' AND (x->>'date')::date<CAST(:batch_end AS date)
 ), selected AS MATERIALIZED (
  SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout
  FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-(CASE WHEN extract(month from r.ref)=12 THEN 90 ELSE 45 END)
@@ -48,6 +53,7 @@ WITH prices AS MATERIALIZED (
  SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'payments') x
  WHERE dataset='DIVIDENDS' AND x->>'type' IN ('Dividendo','JCP','Juros Sobre Capital Próprio','Juros sobre Capital Próprio') AND x->>'payment_date' IS NOT NULL
+ AND (x->>'payment_date')::date>=CAST(:batch_start AS date)-interval '12 months' AND (x->>'payment_date')::date<CAST(:batch_end AS date)
 ), dividends AS MATERIALIZED (
  SELECT s.ticker,s.m,sum(c.amount) AS amount,bool_and(c.adjusted='false' AND c.amount>0) AS valid
  FROM selected s JOIN cash c ON c.ticker=s.ticker AND c.paid<s.d AND c.paid>=s.d-interval '12 months'
