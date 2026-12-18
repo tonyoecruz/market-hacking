@@ -1,5 +1,10 @@
 import unittest
-from modules.quant_comparison import evaluate,simulate,metrics,walk_forward,trade,rolling,tax_simulation
+from modules.quant_comparison import evaluate,simulate,metrics,walk_forward,trade,rolling,tax_simulation,cdi_after_tax,weights,risk_picks,model_family,MODELS
+from modules.quant_dynamic_defensive import allocation,simulate as defensive_simulate,PARAMETERS
+from modules.quant_provenance import comparison_provenance
+from datetime import date,timedelta
+from math import prod
+from copy import deepcopy
 
 def fixture():
     months=[f"2025-{i:02}" for i in range(1,13)]+["2026-01"]
@@ -41,7 +46,7 @@ class QuantTests(unittest.TestCase):
     def test_full_registry_and_windows(self):
         rows,market=fixture()
         result=evaluate("stocks",rows,market,12,10)
-        self.assertEqual(len(result["rows"]),19)
+        self.assertEqual(len(result["rows"]),18)
         self.assertFalse(result["publication_allowed"])
         self.assertEqual(len(result["benchmarks"]),2)
         ia=next(r for r in result["rows"] if r["model"]=="estrategia_ia")
@@ -141,5 +146,110 @@ class QuantTests(unittest.TestCase):
         model=next(r for r in result["rows"] if r["model"]=="planilha:magic")
         self.assertIsNotNone(model["tax"]["return_pct"])
         self.assertAlmostEqual(model["metrics"]["return_pct"],model["tax"]["return_pct"],places=5)
+
+    def test_cdi_regressive_exact_days(self):
+        start=date(2024,1,1)
+        for days,rate in ((180,22.5),(181,20),(360,20),(361,17.5),(720,17.5),(721,15)):
+            with self.subTest(days=days):
+                market=[{"execution_date":start.isoformat()},{"execution_date":(start+timedelta(days=days)).isoformat()}]
+                result=cdi_after_tax([1.15],market)
+                self.assertEqual(result["days"],days)
+                self.assertEqual(result["rate_pct"],rate)
+                self.assertAlmostEqual(prod(result["factors"])-1,.15*(1-rate/100))
+                self.assertAlmostEqual(prod(cdi_after_tax([.95],market)["factors"]),.95)
+        self.assertIsNone(cdi_after_tax([1.1],[{"month":"2024-01"},{"month":"2024-07"}]))
+
+    def test_cdi_intermediate_redemption_not_monthly_compounding_tax(self):
+        start=date(2024,1,1)
+        market=[{"valuation_date":start+timedelta(days=d)} for d in (0,180,361)]
+        result=cdi_after_tax([1.07,1.08],market)
+        self.assertAlmostEqual(prod(result["factors"]),1+(1.07*1.08-1)*.825)
+
+    def test_greenblatt_deduplication_and_independent_ai_models(self):
+        self.assertNotIn("planilha:greenblatt",MODELS["stocks"])
+        self.assertIn("teorico:greenblatt",MODELS["stocks"])
+        self.assertEqual(model_family("planilha:magic"),model_family("teorico:greenblatt"))
+        self.assertEqual(model_family("planilha:magic"),model_family("planilha:greenblatt"))
+        rows,market=fixture()
+        ranks={x["month"]:x["picks"] for x in rows if x["model"]=="planilha:magic"}
+        path=simulate(ranks,market,1,"retain",.0013)
+        paths={(model,1,"retain"):path for model in ("planilha:magic","planilha:greenblatt","teorico:greenblatt")}
+        result=walk_forward(paths,market,[1.009]*12,.0013,6)
+        self.assertTrue(all(c is None for c in result["choices"]))
+        paths[("planilha:graham",1,"retain")]=path
+        result=walk_forward(paths,market,[1.009]*12,.0013,6)
+        self.assertIsNotNone(result["choices"][0])
+        self.assertEqual(len({model_family(c["model"]) for c in result["choices"][0]["models"]}),2)
+
+    def test_sector_cap_and_equal_weight(self):
+        tickers=[f"A{i}" for i in range(20)]
+        sectors={t:str(i//4) for i,t in enumerate(tickers)}
+        selected=risk_picks(tickers,sectors,2)
+        self.assertEqual(len(selected),10)
+        self.assertEqual(selected,["A0","A1","A4","A5","A8","A9","A12","A13","A16","A17"])
+        self.assertEqual(len(risk_picks(tickers,{},2)),0)
+        self.assertEqual(weights(selected,"equal"),dict.fromkeys(selected,.1))
+        self.assertAlmostEqual(weights(selected)[selected[0]],10/55)
+        rows,market=fixture()
+        ranks={r["month"]:r["picks"] for r in rows if r["model"]=="planilha:magic"}
+        self.assertEqual(simulate(ranks,market,1,"retain",0,weighting="equal")["targets"][0],
+                         dict.fromkeys(ranks[market[0]["month"]],.1))
+
+    def test_dynamic_defensive_regimes_no_lookahead_and_costs(self):
+        tickers=[f"A{i}" for i in range(12)]
+        sectors={t:str(i//2) for i,t in enumerate(tickers)}
+        def scenario(favorable):
+            market=[]
+            for i in range(16):
+                y,m=2025+i//12,1+i%12
+                d=date(y+int(m==12),1 if m==12 else m+1,1)
+                prices={t:100*(1.05 if j<favorable else .98)**i for j,t in enumerate(tickers)}
+                prices["IVVB11"]=100*1.04**i
+                market.append(dict(month=f"{y}-{m:02}",signal_date=(d-timedelta(days=1)).isoformat(),
+                    execution_date=d.isoformat(),prices=prices,ibov=100*1.01**i,cdi_factor=1.01 if i else None))
+            return market
+        cdi=[1.01]*15
+        for count,regime in ((12,"Ofensivo"),(4,"Diversificado"),(0,"Defensivo")):
+            market=scenario(count)
+            decision,reason=allocation(market,cdi,8,tickers,sectors)
+            self.assertIsNone(reason)
+            self.assertEqual(decision["regime"],regime)
+            target=decision["target"]
+            self.assertAlmostEqual(sum(target.values()),1.)
+            for sector in set(sectors.values()):
+                self.assertLessEqual(sum(sectors.get(t)==sector for t in target),2)
+            if count==4:
+                self.assertEqual(target["IVVB11"],.25)
+                self.assertAlmostEqual(target["CDI"],.55)
+            if count==0:self.assertEqual(target,{"CDI":1.})
+            later=deepcopy(market)
+            for row in later[8:]:row["prices"]={t:9000 for t in row["prices"]}
+            self.assertEqual(allocation(later,cdi,8,tickers,sectors)[0],decision)
+            candidates={row["month"]:tickers for row in market}
+            gross=defensive_simulate(market,cdi,8,candidates,sectors,0,100000)
+            net=defensive_simulate(market,cdi,8,candidates,sectors,.0013,100000)
+            taxed=defensive_simulate(market,cdi,8,candidates,sectors,.0013,100000,False,True)
+            self.assertTrue(all(x is not None for x in net["factors"]))
+            self.assertTrue(all(int(x["signal_date"][5:7]) in (3,6,9,12) for x in net["decisions"]))
+            self.assertGreaterEqual(prod(gross["factors"])+1e-10,prod(net["factors"]))
+            self.assertGreater(prod(net["factors"]),prod(taxed["factors"]))
+            self.assertGreater(taxed["ir_brl"],0)
+        with self.assertRaises(TypeError):
+            PARAMETERS["sector_cap"]=3
+        market=scenario(12);market[8]["prices"].clear()
+        result=defensive_simulate(market,cdi,8,{r["month"]:tickers for r in market},sectors,.0013,100000)
+        self.assertIsNone(result["factors"][0])
+        self.assertEqual(result["decisions"][0]["reason"],"MISSING_D1_PRICE")
+
+    def test_input_provenance_changes_when_price_changes(self):
+        rows,market=fixture()
+        first=comparison_provenance(market,rows,{})
+        second=comparison_provenance(market,list(reversed(rows)),{})
+        self.assertEqual(first["input_sha256"],second["input_sha256"])
+        market[0]["prices"]["A0"]+=1
+        third=comparison_provenance(market,rows,{})
+        self.assertNotEqual(first["market_sha256"],third["market_sha256"])
+        self.assertNotEqual(first["price_series_sha256"]["A0"],third["price_series_sha256"]["A0"])
+        self.assertEqual(first["cdi_series_sha256"],third["cdi_series_sha256"])
 
 if __name__=="__main__":unittest.main()

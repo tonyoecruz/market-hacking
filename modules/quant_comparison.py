@@ -320,7 +320,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
     if weighting not in ("linear","equal") or type(sector_cap) is not int or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks"):raise ValueError("invalid risk options")
     if not positive(initial_brl) or not isinstance(stock_exemption,bool):raise ValueError("invalid tax parameters")
     if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15):raise ValueError("invalid parameters")
-    market=list(market);dates=[r["month"] for r in market]
+    market=list(market);rank_rows=list(rank_rows);dates=[r["month"] for r in market]
     if len(dates)<2 or any(month_index(b)-month_index(a)!=1 for a,b in zip(dates,dates[1:])):raise ValueError("incomplete calendar")
     available=len(dates)-1
     if months>available:return {"status":"INSUFFICIENT_DATA","available_months":available,"requested_months":months}
@@ -401,7 +401,9 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
         "points":line(cdi_tax["factors"],window),
         "metrics":metrics(cdi_tax["factors"],cdi_tax["factors"],ib)} if cdi_tax else None
     rows.sort(key=lambda r:(r["metrics"] is None,-(r["metrics"]["sharpe"] if r["metrics"] and r["metrics"]["sharpe"] is not None else -1e9),r["model"]))
+    from modules.quant_provenance import comparison_provenance
     return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"kind":kind,"available_months":available,"months":months,
+        "provenance":comparison_provenance(market,rank_rows,sectors),
         "window":window,"risk":{"weighting":weighting,"sector_cap":sector_cap,"sector_basis":"CURRENT_STOCK_CLASSIFICATION_NOT_POINT_IN_TIME" if sector_cap else None},"rows":rows,"benchmarks":[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib),"after_tax":cdi_net},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}],
         "fees":{"b3_per_side_pct":pct(FEE),"slippage_per_side_pct":spread_bps/100,"ir_status":"ESTIMATE_ADJUSTED_PRICE_PROXY","initial_brl":initial_brl,"stock_exemption":stock_exemption},
         "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
@@ -410,7 +412,9 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
 def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0):
     from sqlalchemy import text
     if kind not in MODELS or execution_mode not in ("proxy","d1"):raise ValueError("unknown kind or execution mode")
+    from modules.quant_provenance import evidence_manifest
     with engine.begin() as c:
+        c.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         c.execute(text("SET LOCAL statement_timeout = '25s'"))
         c.execute(text("SET LOCAL jit = off"))
         c.execute(text("SET LOCAL enable_nestloop = off"))
@@ -443,14 +447,18 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
             rates=dict(c.execute(text("""SELECT observation_date::text,value FROM scope3_market_internal.financial_reference_rates
                 WHERE series='SGS12' AND unit='percent_daily'""")).all())
             market=build_market(evidence.pop("IBOV",None),evidence,signals,rates)
+        manifest=evidence_manifest(c)
     if execution_mode=="d1":
         if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or market[-1]["month"]!=rank_months[-1]:
             return {"status":"INSUFFICIENT_DATA","available_months":0,"requested_months":months,"execution_mode":"d1","reason":"Calendário D+1 ainda incompleto."}
         result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
         result["execution_mode"]="d1"
         if result["status"]=="EXPLORATORY_ONLY":
+            result["provenance"]["upstream_manifest"]=manifest
             result["execution_dates"]=[{"month":r["month"],"signal_date":r["signal_date"],"execution_date":r["execution_date"],"covered_prices":len(r["prices"])} for r in market[-(months+1):]]
             result["audit"]["execution"]="ATENÇÃO — execução simulada no fechamento D+1 pela série diária do fornecedor, sem substituição de data; calendário B3 e preços ainda não certificados independentemente."
             result["limitations"].append("Datas do gráfico identificam o mês do sinal; retornos e benchmarks usam fechamentos D+1. Treino IA exclui o último intervalo que termina após o sinal; pesos candidatos são definidos pelos rankings anteriores ao fechamento D+1.")
         return result
-    return evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
+    result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
+    if result["status"]=="EXPLORATORY_ONLY":result["provenance"]["upstream_manifest"]=manifest
+    return result
