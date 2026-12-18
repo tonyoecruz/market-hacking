@@ -10,7 +10,7 @@ document.addEventListener("DOMContentLoaded",()=>{
  const select=(options)=>{const s=el("select",null,"bg-gray-900 text-white border border-gray-600 rounded p-2");for(const [v,l] of options){const o=el("option",l);o.value=v;s.append(o);}return s;};
  const period=select([[3,"3 meses"],[12,"12 meses"],[36,"36 meses"],[60,"60 meses"]]);period.value="12";
  const spread=select([[5,"0,05% por ponta"],[10,"0,10% por ponta"],[15,"0,15% por ponta"]]);spread.value="10";
- const executionMode=select([["d1","D+1 — fechamento seguinte"],["proxy","Pesquisa anterior — fechamento mensal"]]);executionMode.value="d1";
+ const executionMode=select([["d1","D+1 — fechamento seguinte (pesquisa)"],["d1_pit","D+1 — somente CVM com evidência temporal"],["proxy","Pesquisa anterior — fechamento mensal"]]);executionMode.value="d1";
  const basis=select([["net","Líquido de negociação, antes de IR"],["gross","Bruto"],["tax","Líquido após IR simulado"]]);
  const exemption=select([["taxable","Sem isenção"],["conditional_exempt","Isenção condicional em todos os meses (ações)"]]);
  if(btn.dataset.kind!=="stocks")exemption.hidden=true;
@@ -34,7 +34,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   const gross=basis.value==="gross",tax=basis.value==="tax",scenario=r=>r.tax_scenarios?.[exemption.value],metric=r=>tax?(scenario(r)?.metrics||(["CDI","IBOV"].includes(r.model)?r.metrics:null)):gross?(r.gross||((r.model==="CDI"||r.model==="IBOV")?r.metrics:null)):r.metrics;
   const rows=[...data.rows].sort((a,b)=>(metric(b)?.sharpe??-Infinity)-(metric(a)?.sharpe??-Infinity)||a.model.localeCompare(b.model));
   body.append(el("h3","Comparativo quantitativo | "+data.window[0]+" — "+data.window.at(-1),"text-lg font-semibold text-white"));
-  body.append(el("p",(data.execution_mode==="d1"?"Execução simulada em D+1; calendário e preços ainda não certificados independentemente. ":"Pesquisa experimental no fechamento mensal. ")+"Nenhuma homologação de retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco. Em ETFs, a janela de 36 meses cobre o Sharpe, não todos os modelos.","text-sm text-yellow-300 my-2"));
+  body.append(el("p",(data.execution_mode?.startsWith("d1")?"Execução simulada em D+1; calendário e preços ainda não certificados independentemente. ":"Pesquisa experimental no fechamento mensal. ")+"Nenhuma homologação de retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco. Em ETFs, a janela de 36 meses cobre o Sharpe, não todos os modelos.","text-sm text-yellow-300 my-2"));
   const graph=el("div",null,"border border-gray-700 rounded p-3 overflow-x-auto");
   body.append(graph);
   const all=[...rows,...data.benchmarks],series=all.map((r,i)=>({r,c:r.model==="CDI"?"#f3f4f6":r.model==="IBOV"?"#94a3b8":r.model==="estrategia_ia"?"#00e676":colors[i%colors.length],points:tax?(scenario(r)?.points||(["CDI","IBOV"].includes(r.model)?r.points:[])):gross?(r.gross_points||r.points):r.points}));
