@@ -385,10 +385,17 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
           r["regime"] if score else "Cobertura incompleta: retorno integral não calculado.",
           "Universo retrospectivo e metodologia de proventos não homologados; risco de sobreajuste permanece.",
           ("Maior Sharpe retrospectivo: "+str(best["frequency"])+" mês(es), "+best["policy"]+"; não é recomendação." if best else "Matriz sem resultado suficiente ou não aplicável à IA dinâmica.")]
+    if kind=="stocks" and all(r.get("execution_date") and r.get("signal_date") for r in market):
+        from modules.quant_dynamic_defensive import comparison
+        candidates={}
+        for r in rank_rows:
+            if r["model"] in MODELS["stocks"] and r["model"]!="estrategia_ia" and r["eligible"]>=10:
+                candidates.setdefault(r["month"],set()).update((r["picks"] or [])[:10])
+        rows.append(comparison(market,cdi,ibov,start,candidates,sectors or {},fee,initial_brl,stock_exemption))
     cdi_tax=cdi_after_tax(bench,market[start:])
     for r in rows:
         factors=r["tax"].get("factors",[])
-        r["tax_points"]=line(factors,window) if len(factors)==months else []
+        r["tax_points"]=line(factors,window,r["model"]=="ia_dynamic_defensive") if len(factors)==months else []
         r["tax_metrics"]=metrics(factors,cdi_tax["factors"],ib) if cdi_tax else None
     cdi_net={"days":cdi_tax["days"],"rate_pct":cdi_tax["rate_pct"],
         "points":line(cdi_tax["factors"],window),
@@ -412,12 +419,15 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
         if sector_cap:
             if kind!="stocks":raise ValueError("sector cap is only available for stocks")
             rank_sql=rank_sql.replace(" FILTER(WHERE pos<=10)","")
+        if sector_cap or (kind=="stocks" and execution_mode=="d1"):
             sectors=dict(c.execute(text("""SELECT ticker,min(lower(trim(setor))) FROM public.stocks
                 WHERE market='BR' AND nullif(trim(setor),'') IS NOT NULL
                 GROUP BY ticker HAVING count(DISTINCT lower(trim(setor)))=1""")).all())
             sectors={t:s for t,s in sectors.items() if s not in ("n/a","n/d","unknown","desconhecido","não informado","-","outros")}
         ranks=c.execute(text(rank_sql)).mappings().all()
         tickers=sorted({t for r in ranks for t in risk_picks(r["picks"] or [],sectors,sector_cap)})
+        if kind=="stocks" and execution_mode=="d1":
+            tickers=sorted(set(tickers)|{"IVVB11"}|{t for r in ranks for t in (r["picks"] or [])[:10]})
         market_sql=(ROOT/"quant_market.sql").read_text().replace("SELECT c.month,c.ibov", "SELECT c.month,c.d AS valuation_date,c.ibov")
         if kind=="etfs":market_sql=market_sql.replace("interval '13 months'","interval '37 months'")
         if execution_mode=="proxy":
