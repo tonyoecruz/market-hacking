@@ -20,7 +20,7 @@ WITH prices AS (
  SELECT (r.payload->>'Valor_Patrimonial_Cotas')::numeric vp
  FROM scope3_market_internal.history_research_rows r JOIN scope3_market_internal.history_research_batches b USING(batch_id)
  WHERE b.kind='fiis' AND r.entity=c.cnpj AND r.payload->>'ISIN'=c.isin AND r.payload->>'book_value_status'='VALID'
- AND r.delivery_date<c.d AND r.cutoff<c.m+interval '2 months'
+ AND r.delivery_date<c.d AND r.reference_date<c.d AND r.cutoff<=c.d AND r.delivery_date<=r.cutoff
  ORDER BY r.reference_date DESC,r.delivery_date DESC,r.version DESC,r.cutoff DESC LIMIT 1
  ) r ON r.vp>0
 ), divs AS (
@@ -57,7 +57,7 @@ WITH prices AS (
  SELECT weighted_vacancy_raw,property_count,segment
  FROM scope3_market_internal.cvm_fii_property_history h
  WHERE h.cnpj=i.cnpj AND h.isin=i.isin AND h.delivery_date<m.d
- AND h.reference_date>=m.d-interval '180 days'
+ AND h.reference_date<m.d AND h.reference_date>=m.d-interval '180 days'
  AND h.weighted_vacancy_raw BETWEEN 0 AND 1
  ORDER BY h.reference_date DESC,h.delivery_date DESC,h.version DESC,h.source_digest LIMIT 1
  ) q ON true
