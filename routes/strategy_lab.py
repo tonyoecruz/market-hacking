@@ -1,5 +1,7 @@
 """Read-only readiness report; no historical performance publication."""
 import json
+import logging
+import re
 from math import isfinite
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,6 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from routes.auth import get_current_user_from_cookie
 from database.db_manager import DatabaseManager
+logger=logging.getLogger(__name__)
 router=APIRouter()
 db=DatabaseManager()
 
@@ -181,5 +184,21 @@ def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,execution_m
         if weighting!="linear":risk["weighting"]=weighting
         if sector_cap:risk["sector_cap"]=sector_cap
         return JSONResponse(load(db.engine,kind,months,spread_bps,execution_mode=execution_mode,stock_exemption=stock_exemption,initial_brl=initial_brl,**risk),headers={"Cache-Control":"no-store, private"})
-    except Exception:
+    except Exception as exc:
+        # SQLAlchemy wraps driver errors; do not log repr/str, SQL parameters or
+        # tracebacks (they can contain connection strings and credentials).
+        original=getattr(exc,"orig",None) or exc
+        state=getattr(original,"sqlstate",None) or getattr(original,"pgcode",None)
+        if not isinstance(state,str) or not re.fullmatch(r"[A-Z0-9]{5}",state):
+            state=None
+        if state=="57014":
+            primary=getattr(getattr(original,"diag",None),"message_primary",None)
+            safe_message=("canceling statement due to statement timeout"
+                if primary=="canceling statement due to statement timeout" else "query canceled (timeout or cancellation)")
+        else:
+            safe_message="database error" if state else "quantitative evaluation failed"
+        logger.error("Quantitative comparison failed: type=%s driver_type=%s SQLSTATE=%s message=%s kind=%s months=%s execution_mode=%s spread_bps=%s weighting=%s sector_cap=%s stock_exemption=%s",
+            type(exc).__name__,type(original).__name__,state or "N/A",safe_message,
+            kind,months,execution_mode,spread_bps,weighting,sector_cap,stock_exemption)
         raise HTTPException(503,"Motor quantitativo indisponível ou dados inconsistentes") from None
+
