@@ -182,6 +182,17 @@ def run_pro(engine,reservation):
             coverage[kind]["attempted"]+=1
         today=datetime.now(daily.LOCAL).date()
         try:
+            if reservation.get("execution_evidence"):
+                history_start=(today-timedelta(days=5*366)).replace(day=1)
+                hit=request("/stocks/"+ticker+"/history",{"start":history_start.isoformat(),"limit":1500})
+                if hit:
+                    p,sha=hit
+                    history(p,ticker,today)
+                    evidence(engine,"EXECUTION_SESSIONS",ticker,compact_execution(p,ticker,history_start,today),sha)
+                    with lock:
+                        updated+=1
+                        coverage[kind]["updated"]+=1
+                return
             if reservation.get("enrichment"):
                 hit=request("/fundamentals/"+ticker+"/history",{"limit":40})
                 if hit:
@@ -273,7 +284,15 @@ def run_pro(engine,reservation):
         except Exception as exc:
             daily.logger.warning("Bolsai Pro asset skipped %s %s",ticker,type(exc).__name__)
     try:
-        if not reservation.get("enrichment"):
+        if reservation.get("execution_evidence"):
+            today=datetime.now(daily.LOCAL).date()
+            history_start=(today-timedelta(days=5*366)).replace(day=1)
+            hit=request("/stocks/IBOV/history",{"start":history_start.isoformat(),"limit":1500})
+            if hit:
+                p,sha=hit
+                history(p,"IBOV",today)
+                evidence(engine,"EXECUTION_SESSIONS","IBOV",compact_execution(p,"IBOV",history_start,today),sha)
+        elif not reservation.get("enrichment"):
             screener("stocks","/screener/")
             screener("fiis","/fiis/screener")
             today=datetime.now(daily.LOCAL).date()
