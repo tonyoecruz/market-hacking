@@ -116,9 +116,17 @@ document.addEventListener("DOMContentLoaded",()=>{
     section.append(el("p","Pesquisa retrospectiva; sem promoção de modelo. Não equivale a uma recomendação de compra.","text-xs text-yellow-300 mt-2"));
     for(const l of v4.limitations||[])section.append(el("p",l,"text-xs text-gray-400 mt-1"));
    }
+   if(research.v5){const v=research.v5;section.append(el("h5","IA V5 — estabilidade dos rendimentos (36 meses)","font-semibold text-white mt-4"));
+    for(const r of v.variants||[])section.append(el("p",r.label+": "+fmt(r.return_pct)+" | CDI bruto: "+fmt(v.cdi_pct),"text-sm mt-2"));
+    section.append(el("p",v.limitations,"text-xs text-yellow-300 mt-1"));}
    const caveats=el("details",null,"mt-3");caveats.append(el("summary","Metodologia e limitações dos candidatos","cursor-pointer text-gray-400"));
    for(const l of research.limitations||[])caveats.append(el("p",l,"text-xs text-gray-400 mt-1"));section.append(caveats);out.append(section);
   }
+  if(x.premium_partial){const p=x.premium_partial,b=el("section",null,"border border-gray-700 rounded-lg p-4 my-4");
+   b.append(el("h4","Qualidade Premium — variante com reserva CDI","font-semibold text-white"),el("p","Carteira inicial: "+fmt(p.fixed_pct)+" | Rebalanceada: "+fmt(p.dynamic_pct)+" | CDI: "+fmt(p.cdi_pct),"mt-2"),el("p","Posições iniciais: "+p.initial_selected+"; seleções mensais: "+p.min_selected+" a "+p.max_selected+".","text-xs text-gray-400 mt-1"),el("p",p.limitations,"text-xs text-yellow-300 mt-1"));out.append(b);}
+  if(x.financial_audit){const a=x.financial_audit,b=el("details",null,"border border-gray-700 rounded-lg p-4 my-4");b.append(el("summary","Auditoria financeira — homologação independente pendente","cursor-pointer text-yellow-300"));
+   for(const s of ["Séries com 12 meses completos: "+a.complete_year,"Cotações comparáveis e coincidentes: "+a.quotes_matching+"/"+a.quotes_compared,"Séries idênticas com proventos registrados: "+a.identical_with_cash,"Eventos societários verificados na base: "+a.verified_events,"CDI anual: "+fmt(a.cdi_pct)+" ("+a.cdi_observations+" observações)"])b.append(el("p",s,"text-sm mt-2"));
+   for(const l of a.limitations||[])b.append(el("p",l,"text-xs text-gray-400 mt-1"));out.append(b);}
   const detail=el("details",null,"mt-4");detail.append(el("summary","Metodologia, limitações e auditoria","cursor-pointer text-gray-400"));
   for(const l of x.limitations||[])detail.append(el("p","• "+l,"mt-1 text-xs text-gray-400"));
   const auditBtn=el("button","Consultar auditoria de cobertura","mt-2 px-3 py-1 rounded bg-gray-800 text-gray-300");auditBtn.type="button";
