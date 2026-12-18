@@ -154,6 +154,13 @@ def run_background_startup():
         except Exception as exc:
             logger.warning("Bolsai one-time validation unavailable: %s",type(exc).__name__)
 
+    if not shutdown_requested.is_set():
+        try:
+            from modules.quant_real_smoke import run_enabled as quant_real_smoke
+            quant_real_smoke(db_manager.engine,shutdown_requested)
+        except Exception as exc:
+            logger.warning("QUANT_REAL_SMOKE startup blocked: %s",type(exc).__name__)
+
     if _os.getenv("SCOPE3_HISTORY_IMPORT_ENABLED","").strip().lower()=="true" and not shutdown_requested.is_set():
         try:
             from modules.historical_import import run_enabled
