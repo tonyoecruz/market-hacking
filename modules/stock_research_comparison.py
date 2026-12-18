@@ -1,5 +1,7 @@
 """Owner-only experimental stock comparison with retrospective inputs."""
 from pathlib import Path
+from datetime import datetime, timezone
+from modules.quant_provenance import evidence_manifest,digest
 from sqlalchemy import text
 from modules.fii_research_comparison import summarize
 from routes.engines.historical_strategy_runner import registry
@@ -20,11 +22,16 @@ LIMITATIONS=[
 ]
 def load(engine):
     with engine.begin() as conn:
+        conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         conn.execute(text("SET LOCAL statement_timeout = '25s'"))
         conn.execute(text("SET LOCAL jit = off"))
         conn.execute(text("SET LOCAL enable_nestloop = off"))
         rows=conn.execute(text(SQL.read_text(encoding="utf-8"))).mappings().all()
+        manifest=evidence_manifest(conn)
     result=summarize(rows,MODELS,LIMITATIONS)
+    result["provenance"]={"captured_at":datetime.now(timezone.utc).isoformat(),
+        "upstream_manifest":manifest,"monthly_result_inputs_sha256":digest([dict(r) for r in rows]),
+        "basis":"UPSTREAM_MANIFEST_AND_MONTHLY_AGGREGATES","immutable_input_archive":False}
     for name in registry("stocks"):
         if name not in MODELS:
             result["blocked"][name]="Pilares completos e classificação setorial histórica ainda não verificados."
