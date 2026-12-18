@@ -1,10 +1,14 @@
 import unittest
-from modules.quant_comparison import evaluate,simulate,metrics,walk_forward,trade,rolling,tax_simulation,cdi_after_tax,weights,risk_picks,model_family,MODELS
+from modules.quant_comparison import evaluate,simulate,metrics,walk_forward,trade,rolling,tax_simulation,cdi_after_tax,weights,risk_picks,model_family,MODELS,stock_rank_batches,load_stock_ranks,load,ROOT,shift_month
 from modules.quant_dynamic_defensive import allocation,simulate as defensive_simulate,PARAMETERS
 from modules.quant_provenance import comparison_provenance
 from datetime import date,timedelta
 from math import prod
 from copy import deepcopy
+from unittest.mock import Mock, patch
+from types import ModuleType, SimpleNamespace
+import importlib.util
+import sys
 
 def fixture():
     months=[f"2025-{i:02}" for i in range(1,13)]+["2026-01"]
@@ -252,4 +256,145 @@ class QuantTests(unittest.TestCase):
         self.assertNotEqual(first["price_series_sha256"]["A0"],third["price_series_sha256"]["A0"])
         self.assertEqual(first["cdi_series_sha256"],third["cdi_series_sha256"])
 
+    def test_stock_rank_windows_and_batches(self):
+        end=date(2026,12,1)
+        for months,expected_start,expected_count in ((12,date(2025,4,1),7),(36,date(2023,4,1),15)):
+            with self.subTest(months=months):
+                batches=list(stock_rank_batches(end,months,"d1"))
+                self.assertEqual(len(batches),expected_count)
+                self.assertEqual(batches[0]["batch_start"],expected_start)
+                self.assertEqual(batches[-1]["batch_end"],end)
+                lengths=[(b["batch_end"].year-b["batch_start"].year)*12+
+                    b["batch_end"].month-b["batch_start"].month for b in batches]
+                self.assertEqual(sum(lengths),months+1+7)
+                self.assertTrue(all(1<=n<=3 for n in lengths))
+                self.assertTrue(all(a["batch_end"]==b["batch_start"] for a,b in zip(batches,batches[1:])))
+        proxy=list(stock_rank_batches(end,12,"proxy"))
+        self.assertEqual(proxy[0]["batch_start"],date(2025,5,1))
+
+    def test_stock_rank_batches_bind_dates_and_collect_results_once(self):
+        sql=(ROOT/"quant_stocks_ranks.sql").read_text()
+        self.assertNotIn("interval '13 months'",sql)
+        self.assertIn("CAST(:batch_start AS date)",sql)
+        self.assertIn("CAST(:batch_end AS date)",sql)
+        batches=list(stock_rank_batches(date(2026,12,1),36,"d1"))
+        conn=Mock()
+        rows=[{"model":"z","month":p["batch_start"].isoformat()[:7]} for p in batches]
+        def execute(statement,params):
+            self.assertEqual(set(statement.compile().params),{"batch_start","batch_end"})
+            idx=batches.index(params)
+            result=Mock()
+            result.mappings.return_value.all.return_value=[rows[idx]]
+            return result
+        conn.execute.side_effect=execute
+        result=load_stock_ranks(conn,sql,batches)
+        self.assertEqual(result,rows)
+        self.assertEqual(conn.execute.call_count,len(batches))
+        self.assertEqual([call.args[1] for call in conn.execute.call_args_list],batches)
+
+    def test_stock_proxy_load_uses_same_window_for_prices_and_ranks(self):
+        end=date(2026,12,1)
+        rank_results=[]
+        conn=Mock()
+        engine=Mock()
+        engine.begin.return_value.__enter__=Mock(return_value=conn)
+        engine.begin.return_value.__exit__=Mock(return_value=False)
+        def execute(statement,params=None):
+            sql=str(statement)
+            result=Mock()
+            if sql.startswith("SELECT date_trunc"):
+                result.scalar_one.return_value=end
+            elif sql.startswith("WITH calendar"):
+                self.assertEqual(params,{"tickers":[],"batch_start":date(2023,5,1),"batch_end":end})
+                self.assertIn("CAST(:batch_start AS date)",sql)
+                self.assertIn("CAST(:batch_end AS date)",sql)
+                result.mappings.return_value.all.return_value=[]
+            elif "WITH prices AS MATERIALIZED" in sql:
+                rank_results.append(params)
+                result.mappings.return_value.all.return_value=[]
+            return result
+        conn.execute.side_effect=execute
+        with patch("modules.quant_provenance.evidence_manifest",return_value={}), patch("modules.quant_comparison.evaluate",return_value={"status":"INSUFFICIENT_DATA"}) as evaluate_mock:
+            load(engine,"stocks",36,10)
+        self.assertEqual(rank_results,list(stock_rank_batches(end,36,"proxy")))
+        self.assertEqual(evaluate_mock.call_args.args[:5],("stocks",[],[],36,10))
+
+    def test_stock_d1_load_includes_requested_warmup_calendar(self):
+        end=date(2026,12,1)
+        benchmark=[{"date":shift_month(end,-n).isoformat()[:7]+"-28"} for n in range(61,0,-1)]
+        for months in (12,36):
+            with self.subTest(months=months):
+                conn=Mock()
+                engine=Mock()
+                engine.begin.return_value.__enter__=Mock(return_value=conn)
+                engine.begin.return_value.__exit__=Mock(return_value=False)
+                rank_params=[]
+                def execute(statement,params=None):
+                    sql=str(statement)
+                    result=Mock()
+                    if sql.startswith("SELECT date_trunc"):
+                        result.scalar_one.return_value=end
+                    elif "WITH prices AS MATERIALIZED" in sql:
+                        rank_params.append(params)
+                        result.mappings.return_value.all.return_value=[]
+                    elif "dataset='MONTHLY_BENCHMARK'" in sql:
+                        result.scalar.return_value={"monthly":benchmark}
+                    elif "dataset='EXECUTION_SESSIONS'" in sql:
+                        self.assertEqual(params,{"tickers":["IVVB11"]})
+                        result.all.return_value=[("IBOV",{}),("IVVB11",{})]
+                    else:
+                        result.all.return_value=[]
+                    return result
+                conn.execute.side_effect=execute
+                def build(calendar,assets,signals,rates):
+                    self.assertEqual(signals,[r["date"] for r in benchmark[-(months+8):]])
+                    self.assertIn("IVVB11",assets)
+                    return [{"month":d[:7]} for d in signals]
+                with patch("modules.quant_execution_evidence.build_market",side_effect=build) as build_mock, patch("modules.quant_provenance.evidence_manifest",return_value={}), patch("modules.quant_comparison.evaluate",return_value={"status":"INSUFFICIENT_DATA"}) as evaluate_mock:
+                    load(engine,"stocks",months,10,execution_mode="d1")
+                self.assertEqual(rank_params,list(stock_rank_batches(end,months,"d1")))
+                build_mock.assert_called_once()
+                self.assertEqual(len(evaluate_mock.call_args.args[2]),months+8)
+
+    def test_quant_endpoint_logs_safe_sqlstate_and_window(self):
+        from fastapi import HTTPException
+        from sqlalchemy.exc import OperationalError
+        from pathlib import Path
+        auth=ModuleType("routes.auth")
+        auth.get_current_user_from_cookie=lambda:None
+        db=ModuleType("database.db_manager")
+        db.DatabaseManager=lambda:SimpleNamespace(engine=object())
+        bolsai=ModuleType("modules.bolsai_daily")
+        bolsai.owner=lambda user:True
+        spec=importlib.util.spec_from_file_location("quant_endpoint_test",
+            Path(__file__).resolve().parents[1]/"routes/strategy_lab.py")
+        route=importlib.util.module_from_spec(spec)
+        class DriverError(Exception):
+            pgcode="57014"
+            diag=SimpleNamespace(message_primary="canceling statement due to statement timeout")
+        secret="postgresql://user:SECRET_PASSWORD@host/?token=SECRET_TOKEN"
+        errors=[(OperationalError("SELECT "+secret,{"secret":secret},DriverError(secret)),"57014"),
+                (RuntimeError(secret),"N/A")]
+        with patch.dict(sys.modules,{"routes.auth":auth,"database.db_manager":db,"modules.bolsai_daily":bolsai}):
+            spec.loader.exec_module(route)
+            for exc,state in errors:
+                with self.subTest(state=state), patch("modules.quant_comparison.load",side_effect=exc):
+                    with self.assertLogs("quant_endpoint_test",level="ERROR") as logs:
+                        with self.assertRaises(HTTPException) as ctx:
+                            route.quantitative_comparison("stocks",36,10,"d1",user=object(),
+                                weighting="equal",sector_cap=2)
+                    self.assertEqual(ctx.exception.status_code,503)
+                    self.assertEqual(ctx.exception.detail,"Motor quantitativo indisponível ou dados inconsistentes")
+                    entry=" ".join(logs.output)
+                    for expected in ("SQLSTATE="+state,"type="+type(exc).__name__,"kind=stocks",
+                            "months=36","execution_mode=d1","weighting=equal","sector_cap=2"):
+                        self.assertIn(expected,entry)
+                    if state=="57014":
+                        self.assertIn("canceling statement due to statement timeout",entry)
+                    self.assertNotIn("SECRET_PASSWORD",entry)
+                    self.assertNotIn("SECRET_TOKEN",entry)
+                    self.assertNotIn("SELECT",entry)
+                    self.assertIsNone(logs.records[0].exc_info)
+
 if __name__=="__main__":unittest.main()
+
