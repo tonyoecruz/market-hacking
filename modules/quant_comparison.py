@@ -2,6 +2,7 @@
 No currency notional, no future returns in selection. All fees per traded side.
 """
 from pathlib import Path
+from datetime import date
 from math import prod,sqrt,isfinite
 from statistics import mean,stdev
 
@@ -268,6 +269,25 @@ def line(factors,months,allow_delayed=False):
     if allow_delayed and factors and not positive(factors[0]):points[0]["pct"]=None
     return points
 
+def cdi_after_tax(factors, market):
+    """Hypothetical redemption at each valuation date; tax only positive earnings."""
+    dates=[]
+    for row in market:
+        value=row.get("execution_date") or row.get("valuation_date")
+        if not value:return None
+        dates.append(date.fromisoformat(str(value)[:10]))
+    if len(dates)!=len(factors)+1 or any(b<=a for a,b in zip(dates,dates[1:])):
+        return None
+    nav=previous=1.
+    net=[];days=(dates[-1]-dates[0]).days
+    def rate(n):return .225 if n<=180 else .20 if n<=360 else .175 if n<=720 else .15
+    for f,d in zip(factors,dates[1:]):
+        if not positive(f):return None
+        nav*=f
+        redeem=nav-max(0.,nav-1)*rate((d-dates[0]).days)
+        net.append(redeem/previous);previous=redeem
+    return {"days":days,"rate_pct":pct(rate(days)),"factors":net}
+
 def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False,initial_brl=100000.):
     if not positive(initial_brl) or not isinstance(stock_exemption,bool):raise ValueError("invalid tax parameters")
     if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15):raise ValueError("invalid parameters")
@@ -336,12 +356,20 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
           r["regime"] if score else "Cobertura incompleta: retorno integral não calculado.",
           "Universo retrospectivo e metodologia de proventos não homologados; risco de sobreajuste permanece.",
           ("Maior Sharpe retrospectivo: "+str(best["frequency"])+" mês(es), "+best["policy"]+"; não é recomendação." if best else "Matriz sem resultado suficiente ou não aplicável à IA dinâmica.")]
+    cdi_tax=cdi_after_tax(bench,market[start:])
+    for r in rows:
+        factors=r["tax"].get("factors",[])
+        r["tax_points"]=line(factors,window) if len(factors)==months else []
+        r["tax_metrics"]=metrics(factors,cdi_tax["factors"],ib) if cdi_tax else None
+    cdi_net={"days":cdi_tax["days"],"rate_pct":cdi_tax["rate_pct"],
+        "points":line(cdi_tax["factors"],window),
+        "metrics":metrics(cdi_tax["factors"],cdi_tax["factors"],ib)} if cdi_tax else None
     rows.sort(key=lambda r:(r["metrics"] is None,-(r["metrics"]["sharpe"] if r["metrics"] and r["metrics"]["sharpe"] is not None else -1e9),r["model"]))
     return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"kind":kind,"available_months":available,"months":months,
-        "window":window,"rows":rows,"benchmarks":[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib)},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}],
+        "window":window,"rows":rows,"benchmarks":[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib),"after_tax":cdi_net},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}],
         "fees":{"b3_per_side_pct":pct(FEE),"slippage_per_side_pct":spread_bps/100,"ir_status":"ESTIMATE_ADJUSTED_PRICE_PROXY","initial_brl":initial_brl,"stock_exemption":stock_exemption},
         "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
-        "limitations":["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto e IBOV fechamento do fornecedor; IR estimado separadamente.","Rebalanceamento padrão mensal com retenção; matriz usa as seis combinações, sem eleger vencedor retrospectivo para a linha principal."]}
+        "limitations":["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; matriz usa as seis combinações, sem eleger vencedor retrospectivo para a linha principal."]}
 
 def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=False,initial_brl=100000.):
     from sqlalchemy import text
@@ -352,7 +380,7 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
         c.execute(text("SET LOCAL enable_nestloop = off"))
         ranks=c.execute(text((ROOT/("quant_"+kind+"_ranks.sql")).read_text())).mappings().all()
         tickers=sorted({t for r in ranks for t in (r["picks"] or [])})
-        market_sql=(ROOT/"quant_market.sql").read_text()
+        market_sql=(ROOT/"quant_market.sql").read_text().replace("SELECT c.month,c.ibov", "SELECT c.month,c.d AS valuation_date,c.ibov")
         if kind=="etfs":market_sql=market_sql.replace("interval '13 months'","interval '37 months'")
         if execution_mode=="proxy":
             market=c.execute(text(market_sql),{"tickers":tickers}).mappings().all()
