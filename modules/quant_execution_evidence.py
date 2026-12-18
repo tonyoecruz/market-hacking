@@ -38,7 +38,7 @@ def compact(payload,ticker,start,today):
     if not seen:raise ValueError("empty history")
     return {"ticker":ticker,"currency":"BRL","requested_start":start.isoformat(),
             "last_observed":max(seen).isoformat(),"basis":"PROVIDER_DAILY_CLOSE_UNVERIFIED",
-            "months":months}
+            "months":months,**({"sessions":sorted(d.isoformat() for d in seen)} if ticker=="IBOV" else {})}
 
 def next_month(month):
     y,m=map(int,month.split("-"))
@@ -64,3 +64,44 @@ def execution(calendar,asset,signal_date):
             "adjusted_close":price(quote["adjusted_close"]),
             "status":"D1_PROVIDER_SESSION_MATCH",
             "independently_certified":False}
+
+
+def build_market(calendar,assets,signal_dates,rates):
+    """Construct common next-session close boundaries and matched CDI intervals.
+    Dates retain the signal month for rank lookup; execution dates are explicit.
+    No asset-specific nearest quote, no synthesized cash factors.
+    """
+    if not calendar or calendar.get("ticker")!="IBOV":
+        return []
+    sessions=set(calendar.get("sessions",[]))
+    if not sessions:
+        return []
+    out=[]
+    for signal in signal_dates:
+        key=signal[:7];following=next_month(key)
+        a=calendar["months"].get(key);b=calendar["months"].get(following)
+        if not a or not b or a["last"]["date"]!=signal:
+            continue
+        d=b["first"]["date"]
+        if d<=signal or min((s for s in sessions if s>signal),default=None)!=d:
+            continue
+        quotes={}
+        for ticker,asset in assets.items():
+            if asset.get("ticker")!=ticker:
+                continue
+            q=execution(calendar,asset,signal)
+            if q is not None:
+                quotes[ticker]=q["adjusted_close"]
+        factor=None
+        if out:
+            prev=out[-1]["execution_date"]
+            days={s for s in sessions if prev<s<=d}
+            if days and days<=rates.keys():
+                factor=Decimal(1)
+                for day in sorted(k for k in rates if prev<k<=d):
+                    v=Decimal(str(rates[day]))
+                    if not v.is_finite() or v<=-100:raise ValueError("invalid CDI")
+                    factor*=1+v/100
+        out.append({"month":key,"signal_date":signal,"execution_date":d,
+            "ibov":price(b["first"]["close"]),"prices":quotes,"cdi_factor":factor})
+    return out
