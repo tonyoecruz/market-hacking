@@ -123,7 +123,6 @@ WITH prices AS MATERIALIZED (
  FROM ai_factors
 ), scores AS (
  SELECT m,ticker,'planilha:magic' AS model,score FROM spreadsheet_magic WHERE liq>=500000
- UNION ALL SELECT m,ticker,'planilha:greenblatt',score FROM spreadsheet_magic WHERE liq>=500000
  UNION ALL SELECT m,ticker,'planilha:graham',score FROM spreadsheet_graham WHERE liq>=500000
  UNION ALL SELECT m,ticker,'teorico:greenblatt',score FROM greenblatt WHERE liq>=500000
  UNION ALL SELECT m,ticker,'teorico:valor',score FROM value_rank WHERE liq>=500000
