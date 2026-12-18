@@ -137,11 +137,11 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
             continue
         ranked=[]
         if i>=TRAIN and not broken:
-            for (model,freq,policy),path in paths.items():
+            for (model,freq,candidate_policy),path in paths.items():
                 # Training ends at entry date, never uses factor i or later.
                 m=metrics(path["factors"][i-TRAIN:i],cdi[i-TRAIN:i])
                 if m and m["sharpe"] is not None and path["targets"][i] is not None:
-                    ranked.append((m["sharpe"],model,freq,policy))
+                    ranked.append((m["sharpe"],model,freq,candidate_policy))
         chosen=[]
         for _,model,freq,policy in sorted(ranked,key=lambda x:(-x[0],x[1],x[2],x[3])):
             if model not in [c[0] for c in chosen]:chosen.append((model,freq,policy))
@@ -258,6 +258,14 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
     rows.append({"model":"estrategia_ia","metrics":complete,"gross":metrics(ai_gross["factors"],bench,ib,ai_gross["turn"]),"points":line(ai["factors"],window,True),
         "gross_points":line(ai_gross["factors"],window,True),"partial":partial,"choices":ai["choices"],"matrix":ai_matrix,"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual),"regime":regime_summary(ai["factors"],bench,ib)})
     for r in rows:
+        if not r["metrics"]:
+            original="estrategia_ia" if r["model"]=="estrategia_ia_legado" else r["model"]
+            if r["model"]=="estrategia_ia":
+                r["coverage_reason"]="A IA exige dois modelos-base distintos com seis meses de treinamento completo; cobertura fora da amostra insuficiente."
+            elif not ranks.get(original):
+                r["coverage_reason"]="Sem ranking histórico com dez ativos elegíveis; não calculado."
+            else:
+                r["coverage_reason"]="Faltam preços de ativos selecionados ou rankings em datas de rebalanceamento."
         good=[m for m in r["matrix"] if m["net"] and m["net"]["sharpe"] is not None]
         best=max(good,key=lambda m:m["net"]["sharpe"]) if good else None
         score=r["metrics"]
@@ -281,5 +289,7 @@ def load(engine,kind,months,spread_bps):
         c.execute(text("SET LOCAL enable_nestloop = off"))
         ranks=c.execute(text((ROOT/("quant_"+kind+"_ranks.sql")).read_text())).mappings().all()
         tickers=sorted({t for r in ranks for t in (r["picks"] or [])})
-        market=c.execute(text((ROOT/"quant_market.sql").read_text()),{"tickers":tickers}).mappings().all()
+        market_sql=(ROOT/"quant_market.sql").read_text()
+        if kind=="etfs":market_sql=market_sql.replace("interval '13 months'","interval '37 months'")
+        market=c.execute(text(market_sql),{"tickers":tickers}).mappings().all()
     return evaluate(kind,ranks,market,months,spread_bps)
