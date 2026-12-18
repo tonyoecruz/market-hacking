@@ -21,9 +21,11 @@ WITH prices AS MATERIALIZED (
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
  WHERE dataset='HISTORICAL_FUNDAMENTALS'
 ), official_reports AS MATERIALIZED (
- SELECT s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
+ SELECT s.entity,s.reference_date,s.delivery_date,s.version,s.cutoff,s.payload->>'accounting_layout' AS layout, s.payload->'documents' AS documents
  FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
- WHERE b.kind='stocks'
+ WHERE b.kind='stocks' AND s.delivery_date<s.cutoff AND jsonb_typeof(s.payload->'documents')='array'
+ AND jsonb_array_length(s.payload->'documents')>0
+ AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(s.payload->'documents') doc WHERE doc->>'delivered' IS NULL OR (doc->>'delivered')::date>=s.cutoff OR doc->>'document_id' IS NULL)
 ), growth_reports AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
@@ -42,8 +44,9 @@ WITH prices AS MATERIALIZED (
 ), selected AS MATERIALIZED (
  SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout
  FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-(CASE WHEN extract(month from r.ref)=12 THEN 90 ELSE 45 END)
- JOIN official_reports o ON o.entity=c.cnpj AND o.reference_date=r.ref AND o.delivery_date<c.d
- ORDER BY c.ticker,c.m,r.ref DESC,o.delivery_date DESC,o.version DESC
+ JOIN official_reports o ON o.entity=c.cnpj AND o.reference_date=r.ref AND o.delivery_date<c.d AND o.cutoff<=c.d AND o.reference_date<c.d
+ AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(o.documents) doc WHERE (doc->>'delivered')::date>=c.d)
+ ORDER BY c.ticker,c.m,r.ref DESC,o.delivery_date DESC,o.version DESC,o.cutoff DESC
 ), cash AS MATERIALIZED (
  SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'payments') x
