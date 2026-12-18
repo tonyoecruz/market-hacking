@@ -409,6 +409,34 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
         "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
         "limitations":["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; peso igualitário restaura 10% por ativo no rebalanceamento, pagando custos sobre diferenças. Trava setorial usa classificação atual, não histórica, exclui setores desconhecidos e bloqueia carteiras sem dez elegíveis. Magic Formula e Greenblatt pertencem à mesma família na IA. A matriz não elege vencedor retrospectivo."]}
 
+# A D+1 signal cannot use the immediately preceding return ending after that signal.
+# Six completed momentum/training returns therefore need seven earlier boundaries.
+RANK_BATCH_MONTHS=3
+def shift_month(day,offset):
+    index=day.year*12+day.month-1+offset
+    return date(index//12,index%12+1,1)
+
+def stock_rank_batches(end,months,execution_mode):
+    """One valuation anchor plus the requested returns and strictly prior warmup."""
+    if months not in (3,12,36,60) or execution_mode not in ("proxy","d1") or end.day!=1:
+        raise ValueError("invalid rank window")
+    warmup=TRAIN+int(execution_mode=="d1")
+    start=shift_month(end,-(months+1+warmup))
+    cursor=start
+    while cursor<end:
+        stop=min(shift_month(cursor,RANK_BATCH_MONTHS),end)
+        yield {"batch_start":cursor,"batch_end":stop}
+        cursor=stop
+
+def load_stock_ranks(conn,rank_sql,batches):
+    from sqlalchemy import text
+    statement=text(rank_sql)
+    rows=[]
+    for params in batches:
+        rows.extend(conn.execute(statement,params).mappings().all())
+    # Maintain the previous deterministic model/month ordering across batches.
+    return sorted(rows,key=lambda r:(r["model"],r["month"]))
+
 def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0):
     from sqlalchemy import text
     if kind not in MODELS or execution_mode not in ("proxy","d1"):raise ValueError("unknown kind or execution mode")
@@ -428,14 +456,24 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
                 WHERE market='BR' AND nullif(trim(setor),'') IS NOT NULL
                 GROUP BY ticker HAVING count(DISTINCT lower(trim(setor)))=1""")).all())
             sectors={t:s for t,s in sectors.items() if s not in ("n/a","n/d","unknown","desconhecido","não informado","-","outros")}
-        ranks=c.execute(text(rank_sql)).mappings().all()
+        window_params={}
+        if kind=="stocks":
+            end=c.execute(text("SELECT date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')::date")).scalar_one()
+            batches=list(stock_rank_batches(end,months,execution_mode))
+            window_params={"batch_start":batches[0]["batch_start"],"batch_end":end}
+            ranks=load_stock_ranks(c,rank_sql,batches)
+        else:
+            ranks=c.execute(text(rank_sql)).mappings().all()
         tickers=sorted({t for r in ranks for t in risk_picks(r["picks"] or [],sectors,sector_cap)})
         if kind=="stocks" and execution_mode=="d1":
             tickers=sorted(set(tickers)|{"IVVB11"}|{t for r in ranks for t in (r["picks"] or [])[:10]})
         market_sql=(ROOT/"quant_market.sql").read_text().replace("SELECT c.month,c.ibov", "SELECT c.month,c.d AS valuation_date,c.ibov")
         if kind=="etfs":market_sql=market_sql.replace("interval '13 months'","interval '37 months'")
+        if kind=="stocks":
+            boundary="date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')"
+            market_sql=market_sql.replace(boundary+"-interval '13 months'","CAST(:batch_start AS date)").replace(boundary,"CAST(:batch_end AS date)")
         if execution_mode=="proxy":
-            market=c.execute(text(market_sql),{"tickers":tickers}).mappings().all()
+            market=c.execute(text(market_sql),{"tickers":tickers,**window_params}).mappings().all()
         else:
             from modules.quant_execution_evidence import build_market
             evidence=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
@@ -444,12 +482,15 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
                 WHERE dataset='MONTHLY_BENCHMARK' AND ticker='IBOV'""")).scalar()
             rank_months=sorted({r["month"] for r in ranks})
             signals=sorted(x["date"] for x in (benchmark or {}).get("monthly",[]) if rank_months and rank_months[0]<=x["date"][:7]<=rank_months[-1])
+            if kind=="stocks":
+                signals=sorted(x["date"] for x in (benchmark or {}).get("monthly",[])
+                    if window_params["batch_start"].isoformat()<=x["date"]<window_params["batch_end"].isoformat())
             rates=dict(c.execute(text("""SELECT observation_date::text,value FROM scope3_market_internal.financial_reference_rates
                 WHERE series='SGS12' AND unit='percent_daily'""")).all())
             market=build_market(evidence.pop("IBOV",None),evidence,signals,rates)
         manifest=evidence_manifest(c)
     if execution_mode=="d1":
-        if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or market[-1]["month"]!=rank_months[-1]:
+        if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or not signals or market[-1]["month"]!=signals[-1][:7]:
             return {"status":"INSUFFICIENT_DATA","available_months":0,"requested_months":months,"execution_mode":"d1","reason":"Calendário D+1 ainda incompleto."}
         result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
         result["execution_mode"]="d1"
@@ -462,3 +503,4 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
     result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
     if result["status"]=="EXPLORATORY_ONLY":result["provenance"]["upstream_manifest"]=manifest
     return result
+
