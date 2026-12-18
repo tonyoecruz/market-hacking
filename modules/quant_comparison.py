@@ -122,12 +122,19 @@ def simulate(ranks,market,freq,policy,fee,start=0,end=None):
         factors.append(sum(h2.values())/old);turn.append(tx);costs.append(cost);h=h2
     return {"factors":factors,"turn":turn,"targets":targets,"costs":costs}
 
-def walk_forward(paths,market,cdi,fee,start):
+def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
     """Choose two distinct models on strictly preceding six realized months.
     Candidate weights for the next holding month are combined; actual portfolio pays own turnover.
     """
-    h={};factors=[];turn=[];choices=[];costs=[];began=False;broken=False
+    h={};factors=[];turn=[];choices=[];costs=[];began=False;broken=False;last_rebalance=None
     for i in range(start,len(market)-1):
+        rebalance=last_rebalance is None or i-last_rebalance>=frequency
+        if began and not broken and not rebalance:
+            old=sum(h.values());h2=advance(h,market[i]['prices'],market[i+1]['prices'])
+            if h2 is None:broken=True
+            factors.append(sum(h2.values())/old if h2 is not None else None);turn.append(0. if h2 is not None else None);choices.append(None);costs.append(0. if h2 is not None else None)
+            if h2 is not None:h=h2
+            continue
         ranked=[]
         if i>=TRAIN and not broken:
             for (model,freq,policy),path in paths.items():
@@ -148,8 +155,18 @@ def walk_forward(paths,market,cdi,fee,start):
         target=dict(sorted(target.items(),key=lambda x:(-x[1],x[0]))[:10])
         den=sum(target.values());target={t:w/den for t,w in target.items()}
         old=sum(h.values()) if h else 1.
-        h,tx,cost=trade(h,target,fee)
-        began=True
+        if policy=='reset':h,tx,cost=trade(h,target,fee,True)
+        elif h:
+            keep={t:v for t,v in h.items() if t in target};sold=sum(v for t,v in h.items() if t not in target)
+            entrants={t:w for t,w in target.items() if t not in keep}
+            if entrants:
+                if sold>0:
+                    bought=sold*(1-fee)/(1+fee);den=sum(entrants.values());h={**keep,**{t:bought*w/den for t,w in entrants.items()}};tx=(sold+bought)/(2*old);cost=(sold+bought)*fee/old
+                else:h,tx,cost=trade(h,target,fee)
+            elif len(keep)==len(h):h=keep;tx=cost=0.
+            else:h,tx,cost=trade(h,target,fee)
+        else:h,tx,cost=trade(h,target,fee)
+        began=True;last_rebalance=i
         choices.append({"entry":market[i]["month"],"training_start":market[i-TRAIN]["month"],"training_end":market[i]["month"],"models":[{"model":m,"frequency":f,"policy":p} for m,f,p in chosen]})
         h2=advance(h,market[i]["prices"],market[i+1]["prices"])
         if h2 is None:
@@ -200,7 +217,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
             net=simulate(ranks[model],market,f,p,fee,start)
             gross=simulate(ranks[model],market,f,p,0,start)
             mn=metrics(net["factors"],bench,ib,net["turn"])
-            mg=metrics(gross["factors"],bench,ib)
+            mg=metrics(gross["factors"],bench,ib,gross["turn"])
             matrix.append({"frequency":f,"policy":p,"net":mn,"gross":mg})
         # Fixed default, do not rank by ex-post best configuration.
         net=simulate(ranks[model],market,1,"retain",fee,start);gross=simulate(ranks[model],market,1,"retain",0,start)
@@ -223,8 +240,12 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
         a,b=actual[0],actual[-1]+1
         partial={"from":window[a],"to":window[b],"months":b-a,"metrics":metrics(ai["factors"][a:b],bench[a:b],ib[a:b],ai["turn"][a:b])}
     ai_full=walk_forward(paths,market,cdi,fee,0)
-    rows.append({"model":"estrategia_ia","metrics":complete,"gross":metrics(ai_gross["factors"],bench,ib),"points":line(ai["factors"],window,True),
-        "gross_points":line(ai_gross["factors"],window,True),"partial":partial,"choices":ai["choices"],"matrix":[],"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual)})
+    ai_matrix=[]
+    for freq,policy in CONFIGS:
+        n=walk_forward(paths,market,cdi,fee,start,freq,policy);g=walk_forward(paths,market,cdi,0,start,freq,policy)
+        ai_matrix.append({"frequency":freq,"policy":policy,"net":metrics(n["factors"],bench,ib,n["turn"]),"gross":metrics(g["factors"],bench,ib,g["turn"]),"complete_months":sum(positive(x) for x in n["factors"])})
+    rows.append({"model":"estrategia_ia","metrics":complete,"gross":metrics(ai_gross["factors"],bench,ib,ai_gross["turn"]),"points":line(ai["factors"],window,True),
+        "gross_points":line(ai_gross["factors"],window,True),"partial":partial,"choices":ai["choices"],"matrix":ai_matrix,"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual)})
     for r in rows:
         good=[m for m in r["matrix"] if m["net"] and m["net"]["sharpe"] is not None]
         best=max(good,key=lambda m:m["net"]["sharpe"]) if good else None
