@@ -267,7 +267,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
             if r["model"]=="estrategia_ia":
                 r["coverage_reason"]="A IA exige dois modelos-base distintos com seis meses de treinamento completo; cobertura fora da amostra insuficiente."
             elif not ranks.get(original):
-                r["coverage_reason"]="Sem ranking histórico com dez ativos elegíveis; não calculado."
+                r["coverage_reason"]="Sem ranking histórico com dez ativos elegíveis e evidência temporal suficiente; não calculado."
             else:
                 r["coverage_reason"]="Faltam preços de ativos selecionados ou rankings em datas de rebalanceamento."
         good=[m for m in r["matrix"] if m["net"] and m["net"]["sharpe"] is not None]
@@ -281,7 +281,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
     return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"kind":kind,"available_months":available,"months":months,
         "window":window,"rows":rows,"benchmarks":[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib)},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}],
         "fees":{"b3_per_side_pct":pct(FEE),"slippage_per_side_pct":spread_bps/100,"ir_status":"UNAVAILABLE_WITHOUT_TAX_LOTS_AND_NOTIONAL"},
-        "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
+        "audit":{"lookahead":"ATENÇÃO — CVM: corte de entrega, data de referência e todos os documentos componentes anteriores ao sinal. Ratios históricos Bolsai ainda sem prova da versão publicada; não homologado.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
         "limitations":["Resultados líquidos apenas de custos estimados de negociação, antes de IR. Sem liquidação final, sem aporte fixo.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto e IBOV fechamento do fornecedor; sem comparação líquida tributária.","Rebalanceamento padrão mensal com retenção; matriz usa as seis combinações, sem eleger vencedor retrospectivo para a linha principal."]}
 
 def load(engine,kind,months,spread_bps,execution_mode="proxy"):
@@ -303,13 +303,16 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy"):
                 WHERE dataset='EXECUTION_SESSIONS' AND (ticker='IBOV' OR ticker=ANY(:tickers))"""),{"tickers":tickers}).all())
             benchmark=c.execute(text("""SELECT payload FROM scope3_market_internal.bolsai_pro_evidence
                 WHERE dataset='MONTHLY_BENCHMARK' AND ticker='IBOV'""")).scalar()
-            rank_months=sorted({r["month"] for r in ranks})
-            signals=sorted(x["date"] for x in (benchmark or {}).get("monthly",[]) if rank_months and rank_months[0]<=x["date"][:7]<=rank_months[-1])
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            now=datetime.now(ZoneInfo("America/Sao_Paulo"))
+            end=now.year*12+now.month
+            signals=sorted(x["date"] for x in (benchmark or {}).get("monthly",[]) if end-(37 if kind=="etfs" else 13)<=month_index(x["date"][:7])<end)
             rates=dict(c.execute(text("""SELECT observation_date::text,value FROM scope3_market_internal.financial_reference_rates
                 WHERE series='SGS12' AND unit='percent_daily'""")).all())
             market=build_market(evidence.pop("IBOV",None),evidence,signals,rates)
     if execution_mode=="d1":
-        if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or market[-1]["month"]!=rank_months[-1]:
+        if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or not signals or market[-1]["signal_date"]!=signals[-1] or market[0]["signal_date"]!=signals[0]:
             return {"status":"INSUFFICIENT_DATA","available_months":0,"requested_months":months,"execution_mode":"d1","reason":"Calendário D+1 ainda incompleto."}
         result=evaluate(kind,ranks,market,months,spread_bps)
         result["execution_mode"]="d1"
