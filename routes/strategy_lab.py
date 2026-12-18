@@ -164,14 +164,14 @@ def comparison_results(kind:str,user=Depends(get_current_user_from_cookie)):
         raise HTTPException(503,"Comparação temporariamente indisponível") from None
 
 @router.get("/quant/{kind}",include_in_schema=False)
-def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,user=Depends(get_current_user_from_cookie)):
+def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,execution_mode:str="proxy",user=Depends(get_current_user_from_cookie)):
     from modules.bolsai_daily import owner
     from modules.quant_comparison import load,MODELS
     if not owner(user):
         raise HTTPException(403,"Comparação privada")
-    if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15):
+    if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15) or execution_mode not in ("proxy","d1"):
         raise HTTPException(400,"Janela ou custo inválido")
     try:
-        return JSONResponse(load(db.engine,kind,months,spread_bps),headers={"Cache-Control":"no-store, private"})
+        return JSONResponse(load(db.engine,kind,months,spread_bps) if execution_mode=="proxy" else load(db.engine,kind,months,spread_bps,execution_mode="d1"),headers={"Cache-Control":"no-store, private"})
     except Exception:
         raise HTTPException(503,"Motor quantitativo indisponível ou dados inconsistentes") from None
