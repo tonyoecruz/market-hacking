@@ -174,6 +174,17 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain'):
         factors.append(sum(h2.values())/old);turn.append(tx);costs.append(cost);h=h2
     return {"factors":factors,"turn":turn,"choices":choices,"costs":costs}
 
+def regime_summary(factors,cdi,ibov):
+    groups={"Bolsa em queda":[],"Bolsa em alta/estável":[],"CDI mensal elevado (>=1%)":[]}
+    for f,b,i in zip(factors,cdi,ibov):
+        if not all(positive(x) for x in (f,b,i)):continue
+        groups["Bolsa em queda" if i<1 else "Bolsa em alta/estável"].append(f-b)
+        if b>=1.01:groups["CDI mensal elevado (>=1%)"].append(f-b)
+    valid=[(k,mean(v),len(v)) for k,v in groups.items() if len(v)>=2]
+    if not valid:return "Sem amostra suficiente para atribuir desempenho por regime."
+    k,v,n=min(valid,key=lambda x:x[1])
+    return f"Menor excesso médio mensal: {k}, {pct(v):+.2f} p.p. ({n} observações); associação, não causalidade."
+
 def rolling(path,cdi):
     out={}
     for n in (3,12,36):
@@ -229,7 +240,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
             m=metrics(r["factors"],cdi[i:i+3])
             entry.append({"entry":dates[i],"return_pct":m["return_pct"] if m else None,"beat_cdi":m["excess_cdi_pp"]>0 if m else None})
         rows.append({"model":"estrategia_ia_legado" if model=="estrategia_ia" else model,"metrics":score,"gross":metrics(gross["factors"],bench,ib),
-            "points":line(net["factors"],window),"gross_points":line(gross["factors"],window),"matrix":matrix,"rolling":rolling(full["factors"],cdi),"entry_sensitivity":entry,"complete_months":sum(positive(f) for f in net["factors"])})
+            "points":line(net["factors"],window),"gross_points":line(gross["factors"],window),"matrix":matrix,"rolling":rolling(full["factors"],cdi),"entry_sensitivity":entry,"complete_months":sum(positive(f) for f in net["factors"]),"regime":regime_summary(net["factors"],bench,ib)})
     ai=walk_forward(paths,market,cdi,fee,start)
     # Gross version uses identical chosen net-trained targets, not re-selection on gross history.
     ai_gross=walk_forward(paths,market,cdi,0,start)
@@ -245,13 +256,13 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10):
         n=walk_forward(paths,market,cdi,fee,start,freq,policy);g=walk_forward(paths,market,cdi,0,start,freq,policy)
         ai_matrix.append({"frequency":freq,"policy":policy,"net":metrics(n["factors"],bench,ib,n["turn"]),"gross":metrics(g["factors"],bench,ib,g["turn"]),"complete_months":sum(positive(x) for x in n["factors"])})
     rows.append({"model":"estrategia_ia","metrics":complete,"gross":metrics(ai_gross["factors"],bench,ib,ai_gross["turn"]),"points":line(ai["factors"],window,True),
-        "gross_points":line(ai_gross["factors"],window,True),"partial":partial,"choices":ai["choices"],"matrix":ai_matrix,"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual)})
+        "gross_points":line(ai_gross["factors"],window,True),"partial":partial,"choices":ai["choices"],"matrix":ai_matrix,"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual),"regime":regime_summary(ai["factors"],bench,ib)})
     for r in rows:
         good=[m for m in r["matrix"] if m["net"] and m["net"]["sharpe"] is not None]
         best=max(good,key=lambda m:m["net"]["sharpe"]) if good else None
         score=r["metrics"]
         r["critique"]=[
-          ("Perda máxima mensal: "+str(score["drawdown_pct"])+"%; regimes de juros ainda não atribuídos." if score else "Cobertura incompleta: retorno integral não calculado."),
+          r["regime"] if score else "Cobertura incompleta: retorno integral não calculado.",
           "Universo retrospectivo e metodologia de proventos não homologados; risco de sobreajuste permanece.",
           ("Maior Sharpe retrospectivo: "+str(best["frequency"])+" mês(es), "+best["policy"]+"; não é recomendação." if best else "Matriz sem resultado suficiente ou não aplicável à IA dinâmica.")]
     rows.sort(key=lambda r:(r["metrics"] is None,-(r["metrics"]["sharpe"] if r["metrics"] and r["metrics"]["sharpe"] is not None else -1e9),r["model"]))
