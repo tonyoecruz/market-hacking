@@ -169,9 +169,9 @@ def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,execution_m
     from modules.quant_comparison import load,MODELS
     if not owner(user):
         raise HTTPException(403,"Comparação privada")
-    if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15) or execution_mode not in ("proxy","d1"):
+    if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15) or execution_mode not in ("proxy","d1","d1_pit"):
         raise HTTPException(400,"Janela ou custo inválido")
     try:
-        return JSONResponse(load(db.engine,kind,months,spread_bps) if execution_mode=="proxy" else load(db.engine,kind,months,spread_bps,execution_mode="d1"),headers={"Cache-Control":"no-store, private"})
+        return JSONResponse(load(db.engine,kind,months,spread_bps) if execution_mode=="proxy" else load(db.engine,kind,months,spread_bps,execution_mode=execution_mode),headers={"Cache-Control":"no-store, private"})
     except Exception:
         raise HTTPException(503,"Motor quantitativo indisponível ou dados inconsistentes") from None

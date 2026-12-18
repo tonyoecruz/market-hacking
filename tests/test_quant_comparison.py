@@ -87,6 +87,12 @@ class QuantTests(unittest.TestCase):
         self.assertEqual(first["choices"][7],second["choices"][7])
         self.assertEqual(first["factors"][7],second["factors"][7])
 
+    def test_strict_stock_mode_blocks_unversioned_vendor_ratios(self):
+        from modules.quant_comparison import load
+        result=load(None,"stocks",12,10,"d1_pit")
+        self.assertEqual(result["status"],"INSUFFICIENT_DATA")
+        self.assertIn("CVM",result["reason"])
+
     def test_rolling(self):
         r=rolling([1.02]*12,[1.01]*12)
         self.assertEqual(r["3"]["windows"],10)
