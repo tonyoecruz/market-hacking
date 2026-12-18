@@ -21,6 +21,8 @@ jobs:
       - run: python -m unittest discover -s tests -p test_spreadsheet_data_quality.py
       - run: python -m unittest discover -s tests -p test_ai_strategy.py
       - run: python -m unittest discover -s tests -p test_ai_v2_research.py
+      - run: python -m unittest discover -s tests -p test_ai_v4_research.py
+      - run: node --check static/js/strategy_lab.js
       - run: python -m unittest discover -s tests -p test_strategy_backtest.py
       - run: python -m unittest discover -s tests -p test_total_return_engine.py
       - run: python -m unittest discover -s tests -p test_corporate_action_normalization.py
