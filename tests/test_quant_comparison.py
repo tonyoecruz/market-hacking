@@ -1,0 +1,63 @@
+import unittest
+from modules.quant_comparison import evaluate,simulate,metrics,walk_forward,trade,rolling
+
+def fixture():
+    months=[f"2025-{i:02}" for i in range(1,13)]+["2026-01"]
+    a=[f"A{i}" for i in range(10)];b=[f"B{i}" for i in range(10)]
+    rows=[];market=[]
+    for i,m in enumerate(months):
+        prices={t:100*(1.02 if i%2 else 1.01)**i for t in a}
+        prices.update({t:100*(1.015 if i%2 else 1.005)**i for t in b})
+        market.append(dict(month=m,ibov=100*1.01**i,cdi_factor=1.009 if i else None,prices=prices))
+        rows.extend([dict(model="planilha:magic",month=m,eligible=10,picks=a),dict(model="planilha:graham",month=m,eligible=10,picks=b)])
+    return rows,market
+
+class QuantTests(unittest.TestCase):
+    def test_metrics_and_missing(self):
+        m=metrics([1.02]*12,[1.01]*12,[1.005]*12,[.5]*12)
+        self.assertAlmostEqual(m["return_pct"],(1.02**12-1)*100,places=5)
+        self.assertEqual(m["turnover_annual_pct"],600)
+        self.assertIsNone(metrics([1.02,None],[1.01,1.01]))
+    def test_retention_cost(self):
+        rows,market=fixture();r={x["month"]:x["picks"] for x in rows if x["model"]=="planilha:magic"}
+        reset=simulate(r,market,1,"reset",.0013);retain=simulate(r,market,1,"retain",.0013)
+        self.assertGreater(sum(reset["turn"]),sum(retain["turn"]))
+        self.assertTrue(all(v==0 for v in retain["turn"][1:]))
+        self.assertGreater(metrics(retain["factors"],[1.009]*12)["return_pct"],metrics(reset["factors"],[1.009]*12)["return_pct"])
+    def test_walk_forward_does_not_look_ahead(self):
+        rows,market=fixture()
+        path={}
+        for model in ("planilha:magic","planilha:graham"):
+            ranks={r["month"]:r["picks"] for r in rows if r["model"]==model}
+            path[(model,1,"retain")]=simulate(ranks,market,1,"retain",.0013)
+        cdi=[1.009]*12;first=walk_forward(path,market,cdi,.0013,0)
+        self.assertTrue(all(v is None for v in first["factors"][:6]))
+        self.assertIsNotNone(first["choices"][6])
+        # Change only the return being predicted and later returns. Training and selection must not change.
+        for p in path.values():p["factors"][6:]=[.2]*6
+        second=walk_forward(path,market,cdi,.0013,0)
+        self.assertEqual(first["choices"][6],second["choices"][6])
+        self.assertEqual(first["choices"][6]["training_end"],market[6]["month"])
+    def test_full_registry_and_windows(self):
+        rows,market=fixture()
+        result=evaluate("stocks",rows,market,12,10)
+        self.assertEqual(len(result["rows"]),19)
+        self.assertFalse(result["publication_allowed"])
+        self.assertEqual(len(result["benchmarks"]),2)
+        ia=next(r for r in result["rows"] if r["model"]=="estrategia_ia")
+        self.assertIsNone(ia["metrics"])
+        self.assertEqual(ia["partial"]["months"],6)
+        self.assertEqual(len(ia["matrix"]),6)
+        self.assertEqual(evaluate("stocks",rows,market,36,10)["status"],"INSUFFICIENT_DATA")
+        self.assertIsNotNone(next(r for r in evaluate("stocks",rows,market,3,10)["rows"] if r["model"]=="estrategia_ia")["metrics"])
+    def test_rolling(self):
+        r=rolling([1.02]*12,[1.01]*12)
+        self.assertEqual(r["3"]["windows"],10)
+        self.assertEqual(r["12"]["beat_pct"],100)
+        self.assertIsNone(r["36"]["beat_pct"])
+    def test_missing_price_not_filled(self):
+        rows,market=fixture();market[3]["prices"].pop("A0")
+        r={x["month"]:x["picks"] for x in rows if x["model"]=="planilha:magic"}
+        self.assertIsNone(simulate(r,market,1,"retain",.0013)["factors"][2])
+
+if __name__=="__main__":unittest.main()
