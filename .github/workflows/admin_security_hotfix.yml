@@ -171,6 +171,24 @@ jobs:
               app.dependency_overrides.clear()
           print("STRATEGY RESULTS: authentication, ownership, snapshot and missing data checks passed")
 
+          assert client.get("/api/strategy-lab/quant/fiis").status_code==401
+          from modules import quant_comparison
+          app.dependency_overrides[get_current_user_from_cookie]=lambda: {"id":1}
+          try:
+              with patch.object(bolsai_daily,"owner",return_value=False):
+                  assert client.get("/api/strategy-lab/quant/fiis").status_code==403
+              with patch.object(bolsai_daily,"owner",return_value=True):
+                  assert client.get("/api/strategy-lab/quant/fiis?months=7").status_code==400
+                  with patch.object(quant_comparison,"load",return_value={"status":"EXPLORATORY_ONLY","publication_allowed":False}) as load:
+                      response=client.get("/api/strategy-lab/quant/fiis?months=3&spread_bps=15")
+                      assert response.status_code==200,response.text
+                      assert not response.json()["publication_allowed"]
+                      assert "no-store" in response.headers["Cache-Control"]
+                      load.assert_called_once_with(strategy_lab.db.engine,"fiis",3,15)
+          finally:
+              app.dependency_overrides.clear()
+          print("QUANT: authentication, owner gate, parameter validation and no-store passed")
+
 
           print("FULL APP SMOKE: public health/login, market login trigger and admin containment passed")
           PY
