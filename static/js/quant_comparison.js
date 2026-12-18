@@ -27,11 +27,11 @@ document.addEventListener("DOMContentLoaded",()=>{
  }
  function render(){
   body.replaceChildren();if(!data)return;
-  if(data.status==="INSUFFICIENT_DATA"){body.append(el("p","Janela indisponível: "+data.available_months+" meses de rankings reconstruíveis.","text-yellow-300"));return;}
+  if(data.status==="INSUFFICIENT_DATA"){body.append(el("p","Janela indisponível nesta categoria: "+data.available_months+" meses de rankings reconstruíveis.","text-yellow-300"));return;}
   const gross=basis.value==="gross",metric=r=>gross?(r.gross||((r.model==="CDI"||r.model==="IBOV")?r.metrics:null)):r.metrics;
   const rows=[...data.rows].sort((a,b)=>(metric(b)?.sharpe??-Infinity)-(metric(a)?.sharpe??-Infinity)||a.model.localeCompare(b.model));
   body.append(el("h3","Comparativo quantitativo | "+data.window[0]+" — "+data.window.at(-1),"text-lg font-semibold text-white"));
-  body.append(el("p","Pesquisa experimental. Nenhuma homologação D+1 ou retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco.","text-sm text-yellow-300 my-2"));
+  body.append(el("p","Pesquisa experimental. Nenhuma homologação D+1 ou retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco. Em ETFs, a janela de 36 meses cobre o Sharpe, não todos os modelos.","text-sm text-yellow-300 my-2"));
   const graph=el("div",null,"border border-gray-700 rounded p-3 overflow-x-auto");
   body.append(graph);
   const all=[...rows,...data.benchmarks],series=all.map((r,i)=>({r,c:r.model==="CDI"?"#f3f4f6":r.model==="IBOV"?"#94a3b8":r.model==="estrategia_ia"?"#00e676":colors[i%colors.length],points:gross?(r.gross_points||r.points):r.points}));
@@ -60,6 +60,7 @@ document.addEventListener("DOMContentLoaded",()=>{
    if(["CDI","IBOV"].includes(r.model)){detail.append(el("p","Referência: "+fmt(r.metrics?.return_pct)));return;}
    for(const [k,label] of [["lookahead","Look-ahead"],["survivorship","Survivorship"],["execution","Execução D+1"],["total_return","Retorno total"]])detail.append(el("p",label+": "+data.audit[k],"text-yellow-300 text-sm mt-2"));
    const m=metric(r),n=r.metrics;
+   if(r.coverage_reason)detail.append(el("p",r.coverage_reason,"text-yellow-300 mt-2"));
    if(r.partial&&!n)detail.append(el("p","IA: trecho fora da amostra "+r.partial.from+" — "+r.partial.to+" ("+r.partial.months+" meses), retorno "+fmt(r.partial.metrics?.return_pct)+". Não comparável à janela integral.","text-yellow-300 mt-3"));
    detail.append(table(["Métrica","Bruto","Líquido antes de IR"],[["Retorno acumulado",fmt(r.gross?.return_pct),fmt(n?.return_pct)],["CAGR",fmt(r.gross?.cagr_pct),fmt(n?.cagr_pct)],["% CDI",fmt(r.gross?.pct_cdi),fmt(n?.pct_cdi)],["Alpha Jensen anualizado",fmt(r.gross?.alpha_ibov_annual_pct),fmt(n?.alpha_ibov_annual_pct)],["Excesso sobre IBOV (p.p.)",fmt(r.gross?.excess_ibov_pp,""),fmt(n?.excess_ibov_pp,"")],["Drawdown mensal",fmt(r.gross?.drawdown_pct),fmt(n?.drawdown_pct)],["Volatilidade anualizada",fmt(r.gross?.volatility_pct),fmt(n?.volatility_pct)],["Sharpe",fmt(r.gross?.sharpe,""),fmt(n?.sharpe,"")],["Turnover anual",fmt(r.gross?.turnover_annual_pct),fmt(n?.turnover_annual_pct)]]));
    detail.append(el("p","B3: "+fmt(data.fees.b3_per_side_pct)+" por ponta (premissa estimada); slippage: "+fmt(data.fees.slippage_per_side_pct)+" por ponta. IR exato indisponível sem custo fiscal, eventos e volume de vendas em reais.","text-sm text-gray-400"));
