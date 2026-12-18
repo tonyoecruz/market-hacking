@@ -1,5 +1,5 @@
 import unittest
-from modules.quant_comparison import evaluate,simulate,metrics,walk_forward,trade,rolling
+from modules.quant_comparison import evaluate,simulate,metrics,walk_forward,trade,rolling,tax_simulation
 
 def fixture():
     months=[f"2025-{i:02}" for i in range(1,13)]+["2026-01"]
@@ -96,5 +96,50 @@ class QuantTests(unittest.TestCase):
         rows,market=fixture();market[3]["prices"].pop("A0")
         r={x["month"]:x["picks"] for x in rows if x["model"]=="planilha:magic"}
         self.assertIsNone(simulate(r,market,1,"retain",.0013)["factors"][2])
+
+
+    def test_tax_rates_and_stock_exemption(self):
+        tickers=[f"A{i}" for i in range(10)]
+        market=[dict(month=f"2025-{i+1:02}",prices={t:p for t in tickers}) for i,p in enumerate([100,120,120])]
+        ranks={m["month"]:tickers for m in market}
+        path=simulate(ranks,market,1,"reset",0)
+        for kind,rate in (("stocks",.15),("fiis",.20),("etfs",.15)):
+            result=tax_simulation(path,market,0,kind,0,False,10000)
+            self.assertAlmostEqual(result["ir_brl"],2000*rate,places=2)
+            self.assertAlmostEqual(result["return_pct"],20-20*rate,places=5)
+            exempt=tax_simulation(path,market,0,kind,0,True,10000)
+            self.assertAlmostEqual(exempt["ir_brl"],0 if kind=="stocks" else 2000*rate,places=2)
+        large=tax_simulation(path,market,0,"stocks",0,True,100000)
+        self.assertAlmostEqual(large["ir_brl"],3000,places=2)
+        self.assertAlmostEqual(large["ledger"][1]["sales_brl"],120000,places=2)
+
+    def test_tax_loss_carry(self):
+        tickers=[f"A{i}" for i in range(10)]
+        market=[dict(month=f"2025-{i+1:02}",prices={t:p for t in tickers}) for i,p in enumerate([100,80,110,110])]
+        path=simulate({m["month"]:tickers for m in market},market,1,"reset",0)
+        result=tax_simulation(path,market,0,"stocks",0,False,10000)
+        self.assertAlmostEqual(result["ledger"][1]["loss_carry_brl"],2000,places=2)
+        self.assertAlmostEqual(result["ir_brl"],150,places=2)
+
+    def test_tax_three_returns_and_capital_validation(self):
+        tickers=[f"A{i}" for i in range(10)]
+        market=[dict(month=f"2025-{i+1:02}",prices={t:p for t in tickers}) for i,p in enumerate([100,120,130])]
+        ranks={m["month"]:tickers for m in market}
+        gross=simulate(ranks,market,1,"reset",0)
+        net=simulate(ranks,market,1,"reset",.0013)
+        taxed=tax_simulation(net,market,0,"fiis",.0013,False,100000)
+        g=metrics(gross["factors"],[1,1])["return_pct"]
+        n=metrics(net["factors"],[1,1])["return_pct"]
+        self.assertGreater(g,n)
+        self.assertGreater(n,taxed["return_pct"])
+        with self.assertRaises(ValueError):
+            tax_simulation(net,market,0,"stocks",.0013,True,0)
+        rows,market=fixture()
+        result=evaluate("stocks",rows,market,3,10,True,15000)
+        self.assertEqual(result["fees"]["initial_brl"],15000)
+        self.assertTrue(result["fees"]["stock_exemption"])
+        model=next(r for r in result["rows"] if r["model"]=="planilha:magic")
+        self.assertIsNotNone(model["tax"]["return_pct"])
+        self.assertAlmostEqual(model["metrics"]["return_pct"],model["tax"]["return_pct"],places=5)
 
 if __name__=="__main__":unittest.main()
