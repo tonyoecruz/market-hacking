@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 import requests
 from sqlalchemy import text
 from modules import bolsai_daily as daily
+from modules.quant_execution_evidence import compact as compact_execution
 
 SCHEMA=daily.SCHEMA
 
@@ -209,11 +210,13 @@ def run_pro(engine,reservation):
                     with lock:
                         updated+=1
                         coverage[kind]["updated"]+=1
-            hit=request("/stocks/"+ticker+"/history",{"start":(today-timedelta(days=5*366)).isoformat(),"limit":1500})
+            history_start=(today-timedelta(days=5*366)).replace(day=1)
+            hit=request("/stocks/"+ticker+"/history",{"start":history_start.isoformat(),"limit":1500})
             if not hit:
                 return
             p,sha=hit
             history_day,history_close,months=history(p,ticker,today)
+            evidence(engine,"EXECUTION_SESSIONS",ticker,compact_execution(p,ticker,history_start,today),sha)
             from modules.wallet_performance import import_held_history
             import_held_history(engine,ticker,p,sha,today)
             evidence(engine,"MONTHLY_PRICE",ticker,{"ticker":ticker,"currency":"BRL","return_basis":"PROVIDER_ADJUSTED_UNVERIFIED_TOTAL_RETURN",
@@ -273,10 +276,13 @@ def run_pro(engine,reservation):
         if not reservation.get("enrichment"):
             screener("stocks","/screener/")
             screener("fiis","/fiis/screener")
-            hit=request("/stocks/IBOV/history",{"start":(datetime.now(daily.LOCAL).date()-timedelta(days=5*366)).isoformat(),"limit":1500})
+            today=datetime.now(daily.LOCAL).date()
+            history_start=(today-timedelta(days=5*366)).replace(day=1)
+            hit=request("/stocks/IBOV/history",{"start":history_start.isoformat(),"limit":1500})
             if hit:
                 p,sha=hit
-                _,_,months=history(p,"IBOV",datetime.now(daily.LOCAL).date())
+                _,_,months=history(p,"IBOV",today)
+                evidence(engine,"EXECUTION_SESSIONS","IBOV",compact_execution(p,"IBOV",history_start,today),sha)
                 evidence(engine,"MONTHLY_BENCHMARK","IBOV",{"ticker":"IBOV","currency":"BRL","monthly":months},sha)
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(asset,reservation["candidates"]))
