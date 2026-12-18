@@ -50,6 +50,20 @@ class QuantTests(unittest.TestCase):
         self.assertEqual(len(ia["matrix"]),6)
         self.assertEqual(evaluate("stocks",rows,market,36,10)["status"],"INSUFFICIENT_DATA")
         self.assertIsNotNone(next(r for r in evaluate("stocks",rows,market,3,10)["rows"] if r["model"]=="estrategia_ia")["metrics"])
+    def test_ai_requested_reset_is_not_overwritten_by_candidate_policy(self):
+        rows,market=fixture()
+        paths={}
+        for model in ("planilha:magic","planilha:graham"):
+            ranks={r["month"]:r["picks"] for r in rows if r["model"]==model}
+            paths[(model,1,"retain")]=simulate(ranks,market,1,"retain",.0013)
+        cdi=[1.009]*12
+        retain=walk_forward(paths,market,cdi,.0013,6,1,"retain")
+        reset=walk_forward(paths,market,cdi,.0013,6,1,"reset")
+        self.assertTrue(all(v is not None for v in reset["turn"]))
+        self.assertGreater(sum(reset["turn"]),sum(retain["turn"]))
+        self.assertEqual(retain["choices"][0],reset["choices"][0])
+        self.assertGreater(metrics(retain["factors"],cdi[6:])["return_pct"],metrics(reset["factors"],cdi[6:])["return_pct"])
+
     def test_rolling(self):
         r=rolling([1.02]*12,[1.01]*12)
         self.assertEqual(r["3"]["windows"],10)
