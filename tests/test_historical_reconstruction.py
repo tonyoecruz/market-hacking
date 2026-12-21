@@ -64,8 +64,10 @@ class BackfillQuarterTests(unittest.TestCase):
             self.assertIn("cutoff>=date_trunc('month',m.d)::date",snapshots)
             self.assertIn("ORDER BY cutoff DESC,aligned DESC,batch_id",snapshots)
             self.assertNotIn("accounting_status",snapshots)
-            self.assertIn("o.batch_id=sd.batch_id AND o.cutoff=sd.cutoff",sql)
-            self.assertIn("s.payload->>'accounting_status' = 'VALID'",sql)
+            current=sql.split(prefix+"official_reports AS MATERIALIZED (",1)[1].split("), "+prefix+"historical_snapshots",1)[0]
+            self.assertIn("s.batch_id=sd.batch_id AND s.cutoff=sd.cutoff",current)
+            self.assertIn("s.payload->>'accounting_status' = 'VALID'",current)
+            self.assertIn("JOIN "+prefix+"official_reports latest ON latest.d=c.d AND latest.entity=c.cnpj",sql)
         # Simulate one month: aligned REVIEW wins selection over legacy VALID;
         # filtering afterwards must not resurrect the day-13 row.
         db=sqlite3.connect(":memory:")
