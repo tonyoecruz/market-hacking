@@ -1,6 +1,6 @@
 import unittest
 from datetime import date
-from modules.quant_execution_evidence import compact,execution,build_market
+from modules.quant_execution_evidence import compact,execution,build_market,fii_interval_distributions,attach_fii_d1_evidence,attach_fii_proxy_evidence
 
 def fixture(ticker,dates,volume=1000):
     return compact({"ticker":ticker,"prices":[{"trade_date":d,"close":100,"adjusted_close":99,"traded_amount":volume} for d in dates]},ticker,date(2025,8,1),date(2025,10,1))
@@ -36,5 +36,53 @@ class ExecutionEvidenceTests(unittest.TestCase):
     def test_duplicate_date(self):
         with self.assertRaises(ValueError):
             fixture("PETR4",["2025-08-29","2025-08-29"])
+
+    def test_fii_distributions_ex_date_boundaries_and_double_count_guard(self):
+        payments=[
+            {"ex_date":"2025-09-01","value_per_share":"0.90","type":"Rendimento","adjusted":"false"},
+            {"ex_date":"2025-09-15","value_per_share":"1.00","type":"Rendimento","adjusted":"false"},
+            {"ex_date":"2025-10-01","value_per_share":"0.50","type":"Amortizacao","adjusted":"false"},
+            {"ex_date":"2025-10-02","value_per_share":"1.10","type":"Rendimento","adjusted":"false"},
+            {"ex_date":"2025-09-20","value_per_share":"0.80","type":"Rendimento","adjusted":"true"},
+        ]
+        normal=fii_interval_distributions("2025-09-01","2025-10-01","100","100","99","99",payments)
+        self.assertFalse(normal["double_count_guarded"])
+        self.assertAlmostEqual(normal["rend_yield"],0.01,places=8)
+        self.assertAlmostEqual(normal["amort_yield"],0.005,places=8)
+        # Pre-split month where a 1:10 split happened later: adj/close is 0.10 at both ends.
+        # Unadjusted cash must be divided by raw close (100), not adjusted_close (10).
+        presplit=fii_interval_distributions("2025-09-01","2025-10-01","100","10","99","9.9",payments)
+        self.assertFalse(presplit["double_count_guarded"])
+        self.assertAlmostEqual(presplit["rend_yield"],0.01,places=8)
+        self.assertAlmostEqual(presplit["amort_yield"],0.005,places=8)
+        # Vendor already adjusted adjusted_close inside the interval: block cash to prevent double count.
+        guarded=fii_interval_distributions("2025-09-01","2025-10-01","100","98.5","99","99",payments)
+        self.assertTrue(guarded["double_count_guarded"])
+        self.assertEqual(guarded["rend_yield"],0.0)
+        self.assertEqual(guarded["amort_yield"],0.0)
+
+    def test_attach_fii_d1_and_proxy_evidence_with_xfix11(self):
+        calendar=fixture("IBOV",["2025-08-29","2025-09-01","2025-09-30","2025-10-01"],0)
+        hglg=fixture("HGLG11",["2025-08-29","2025-09-01","2025-09-30","2025-10-01"])
+        xfix=compact({"ticker":"XFIX11","prices":[
+            {"trade_date":"2025-08-29","close":10,"adjusted_close":10,"traded_amount":50000},
+            {"trade_date":"2025-09-01","close":10.2,"adjusted_close":10.2,"traded_amount":50000},
+            {"trade_date":"2025-09-30","close":10.4,"adjusted_close":10.4,"traded_amount":50000},
+            {"trade_date":"2025-10-01","close":10.5,"adjusted_close":10.5,"traded_amount":50000},
+        ]},"XFIX11",date(2025,8,1),date(2025,10,1))
+        divs={"HGLG11":{"payments":[{"ex_date":"2025-09-15","value_per_share":"0.99","type":"Rendimento","adjusted":"false"}]}}
+        market=build_market(calendar,{"HGLG11":hglg},["2025-08-29","2025-09-30"],{"2025-09-30":"0.05","2025-10-01":"0.05"})
+        attach_fii_d1_evidence(market,calendar,{"HGLG11":hglg},divs,xfix)
+        self.assertEqual([r.get("xfix11") for r in market],["10.2","10.5"])
+        self.assertAlmostEqual(market[0]["distributions"]["HGLG11"]["rend_yield"],0.0099,places=6)
+        proxy=[{"month":"2025-08","valuation_date":"2025-08-29","prices":{"HGLG11":99}},
+               {"month":"2025-09","valuation_date":"2025-09-30","prices":{"HGLG11":99}}]
+        mp={"HGLG11":{"ticker":"HGLG11","monthly":[{"date":"2025-08-29","close":"100","adjusted_close":"100"},
+                                                   {"date":"2025-09-30","close":"100","adjusted_close":"100"}]}}
+        xmp={"ticker":"XFIX11","monthly":[{"date":"2025-08-29","close":"10","adjusted_close":"10"},
+                                          {"date":"2025-09-30","close":"10.4","adjusted_close":"10.4"}]}
+        attach_fii_proxy_evidence(proxy,mp,divs,xmp)
+        self.assertEqual([r.get("xfix11") for r in proxy],["10","10.4"])
+        self.assertAlmostEqual(proxy[0]["distributions"]["HGLG11"]["rend_yield"],0.0099,places=6)
 
 if __name__=="__main__":unittest.main()

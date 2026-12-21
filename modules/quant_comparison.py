@@ -99,18 +99,37 @@ def retain_target(holdings,target):
     free=max(0,1-sum(keep.values()));denom=sum(incoming.values())
     return {**keep,**{t:free*w/denom for t,w in incoming.items()}}
 
-def advance(h,now,nxt):
+def advance(h,now,nxt,distributions=None):
     out={}
     for t,v in h.items():
         a,b=now.get(t),nxt.get(t)
         if not positive(a) or not positive(b):return None
-        out[t]=v*float(b)/float(a)
+        dist=(distributions or {}).get(t) if isinstance(distributions,dict) else None
+        cash_yield=0.
+        if isinstance(dist,dict):
+            rend=dist.get("rend_yield",0.)
+            amort=dist.get("amort_yield",0.)
+            try:
+                ry=0. if rend is None else float(rend)
+                ay=0. if amort is None else float(amort)
+            except (ValueError,TypeError):
+                return None
+            if not isfinite(ry) or not isfinite(ay) or ry<0 or ay<0:
+                return None
+            cash_yield=ry+ay
+        if cash_yield==0.:
+            out[t]=v*float(b)/float(a)
+        else:
+            factor=float(b)/float(a)+cash_yield
+            if not positive(factor):return None
+            out[t]=v*factor
     return out
 
 def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=100000.):
     """Indicative realized-gain simulation using adjusted-price marks as proxies.
-    No final liquidation, no day trades, no external trades or separate dividend tax.
-    A monthly execution is assumed; taxes are reserved immediately from the portfolio.
+    For FIIs, tax-exempt Rendimento distributions are reinvested into cost basis,
+    Amortizacao abates cost basis (taxing any excess above basis at 20%), and 20%
+    IR applies only to net realized capital gains on sales (no R$ 20k exemption).
     """
     if kind not in MODELS or not positive(initial_brl) or not isinstance(stock_exemption,bool):
         raise ValueError("invalid tax parameters")
@@ -158,11 +177,59 @@ def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=
         # If the reference path is unchanged, there are no transactions.
         if not h:
             failed=True;h={};basis={};loss=0.;factors.append(None);continue
-        nxt=advance(h,market[i]["prices"],market[i+1]["prices"])
-        if nxt is None:
-            failed=True;h={};basis={};loss=0.;factors.append(None);continue
+        dists=market[i].get("distributions") if kind=="fiis" and isinstance(market[i],dict) else None
+        exempt_income=0.;amort_total=0.
+        if isinstance(dists,dict):
+            nxt={};next_basis={};amort_tax_total=0.;amort_excess_total=0.;step_ok=True
+            for t,v in h.items():
+                a,b=market[i]["prices"].get(t),market[i+1]["prices"].get(t)
+                if not positive(a) or not positive(b):
+                    step_ok=False;break
+                dist=dists.get(t) or {}
+                try:
+                    ry=0. if dist.get("rend_yield") is None else float(dist.get("rend_yield",0.))
+                    ay=0. if dist.get("amort_yield") is None else float(dist.get("amort_yield",0.))
+                except (ValueError,TypeError):
+                    step_ok=False;break
+                if not isfinite(ry) or not isfinite(ay) or ry<0 or ay<0:
+                    step_ok=False;break
+                rend_brl=v*ry
+                amort_brl=v*ay
+                cur_basis=basis[t]
+                amort_used=min(cur_basis,amort_brl)
+                cur_basis-=amort_used
+                amort_excess=amort_brl-amort_used
+                amort_tax=0.
+                if amort_excess>0:
+                    offset=min(loss,amort_excess)
+                    loss-=offset
+                    amort_tax=(amort_excess-offset)*rate
+                net_amort=amort_brl-amort_tax
+                new_val=v*(float(b)/float(a))+rend_brl+net_amort
+                if not positive(new_val):
+                    step_ok=False;break
+                nxt[t]=new_val
+                next_basis[t]=cur_basis+rend_brl+net_amort
+                exempt_income+=rend_brl
+                amort_total+=amort_brl
+                amort_excess_total+=amort_excess
+                amort_tax_total+=amort_tax
+            if not step_ok:
+                failed=True;h={};basis={};loss=0.;factors.append(None);continue
+            paid+=amort_tax_total
+            tax+=amort_tax_total
+            gain+=amort_excess_total
+            basis=next_basis
+        else:
+            nxt=advance(h,market[i]["prices"],market[i+1]["prices"])
+            if nxt is None:
+                failed=True;h={};basis={};loss=0.;factors.append(None);continue
         h=nxt;factors.append(sum(h.values())/old)
-        ledger.append({"month":str(market[i].get("execution_date") or market[i]["month"])[:7],"sales_brl":round(sold,2),"realized_gain_brl":round(gain,2),"ir_brl":round(tax,2),"loss_carry_brl":round(loss,2),"exempt":exempt})
+        entry={"month":str(market[i].get("execution_date") or market[i]["month"])[:7],"sales_brl":round(sold,2),"realized_gain_brl":round(gain,2),"ir_brl":round(tax,2),"loss_carry_brl":round(loss,2),"exempt":exempt}
+        if kind=="fiis":
+            entry["exempt_income_brl"]=round(exempt_income,2)
+            entry["amortization_brl"]=round(amort_total,2)
+        ledger.append(entry)
     complete=bool(factors) and all(positive(f) for f in factors)
     return {"status":"ESTIMATE_ADJUSTED_PRICE_PROXY" if complete else "INSUFFICIENT_DATA","return_pct":pct(prod(factors)-1) if complete else None,"factors":factors,"ir_brl":round(paid,2) if complete else None,"ledger":ledger}
 
@@ -201,7 +268,7 @@ def simulate(ranks,market,freq,policy,fee,start=0,end=None,weighting="linear"):
         if not valid:
             valid=True;began=False;h={}
             trades.append(None);factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
-        h2=advance(h,market[i]["prices"],market[i+1]["prices"])
+        h2=advance(h,market[i]["prices"],market[i+1]["prices"],market[i].get("distributions"))
         if h2 is None:
             valid=True;began=False;h={}
             trades.append(None);factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
@@ -220,7 +287,7 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain',weightin
         rebalance=last_rebalance is None or i-last_rebalance>=frequency
         if began and not rebalance:
             trades.append({"before":dict(h),"after":dict(h),"reset":False})
-            old=sum(h.values());h2=advance(h,market[i]['prices'],market[i+1]['prices'])
+            old=sum(h.values());h2=advance(h,market[i]['prices'],market[i+1]['prices'],market[i].get('distributions'))
             if h2 is None:
                 trades[-1]=None;h={};began=False;last_rebalance=None
             factors.append(sum(h2.values())/old if h2 is not None else None);turn.append(0. if h2 is not None else None);choices.append(None);costs.append(0. if h2 is not None else None)
@@ -267,7 +334,7 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain',weightin
             elif len(keep)==len(h):h=keep;tx=cost=0.
             else:h,tx,cost=trade(h,target,fee)
         else:h,tx,cost=trade(h,target,fee)
-        h2=advance(h,market[i]["prices"],market[i+1]["prices"])
+        h2=advance(h,market[i]["prices"],market[i+1]["prices"],market[i].get("distributions"))
         if h2 is None:
             h={};began=False;last_rebalance=None
             trades.append(None);choices.append(None);factors.append(None);turn.append(None);costs.append(None);continue
@@ -446,12 +513,20 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
         "points":line(cdi_tax["factors"],window),
         "metrics":metrics(cdi_tax["factors"],cdi_tax["factors"],ib)} if cdi_tax else None
     rows.sort(key=lambda r:(r["metrics"] is None,-(r["metrics"]["sharpe"] if r["metrics"] and r["metrics"]["sharpe"] is not None else -1e9),r["model"]))
+    benchmarks=[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib),"after_tax":cdi_net},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}]
+    if kind=="fiis" and any(r.get("xfix11") is not None for r in market[start:]):
+        xfix=[float(b.get("xfix11"))/float(a.get("xfix11")) if positive(a.get("xfix11")) and positive(b.get("xfix11")) else None for a,b in zip(market,market[1:])]
+        xf=xfix[start:]
+        benchmarks.append({"model":"XFIX11 (proxy IFIX)","ticker":"XFIX11","points":line(xf,window),"metrics":metrics(xf,bench,ib)})
+    has_fii_tr=kind=="fiis" and any(isinstance(r.get("distributions"),dict) for r in market[start:-1])
+    total_return_audit=("ATENÇÃO — FIIs usam adjusted_close para base/splits + proventos não ajustados (DIVIDENDS por ex_date) com guarda contra dupla contagem quando adj != close; não constitui certificação fiscal independente."
+        if has_fii_tr else "ATENÇÃO — série ajustada do fornecedor não homologada.")
     from modules.quant_provenance import comparison_provenance
     return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"kind":kind,"available_months":available,"months":months,
         "provenance":comparison_provenance(market,rank_rows,sectors),
-        "window":window,"risk":{"weighting":weighting,"sector_cap":sector_cap,"sector_basis":"CURRENT_STOCK_CLASSIFICATION_NOT_POINT_IN_TIME" if sector_cap else None},"rows":rows,"benchmarks":[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib),"after_tax":cdi_net},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}],
+        "window":window,"risk":{"weighting":weighting,"sector_cap":sector_cap,"sector_basis":"CURRENT_STOCK_CLASSIFICATION_NOT_POINT_IN_TIME" if sector_cap else None},"rows":rows,"benchmarks":benchmarks,
         "fees":{"b3_per_side_pct":pct(FEE),"slippage_per_side_pct":spread_bps/100,"ir_status":"ESTIMATE_ADJUSTED_PRICE_PROXY","initial_brl":initial_brl,"stock_exemption":stock_exemption},
-        "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
+        "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":total_return_audit},
         "limitations":["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; peso igualitário restaura 10% por ativo no rebalanceamento, pagando custos sobre diferenças. Trava setorial usa classificação atual, não histórica, exclui setores desconhecidos e bloqueia carteiras sem dez elegíveis. Magic Formula e Greenblatt pertencem à mesma família na IA. A matriz não elege vencedor retrospectivo.","Cobertura parcial: cada lacuna encerra um segmento; o próximo rebalanceamento executável inicia novo capital a 0%, sem retorno ou imposto encadeado entre segmentos. As referências são calculadas separadamente em cada subjanela e não entram na classificação integral."]}
 
 # A D+1 signal cannot use the immediately preceding return ending after that signal.
@@ -518,11 +593,21 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
             boundary="date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')"
             market_sql=market_sql.replace(boundary+"-interval '13 months'","CAST(:batch_start AS date)").replace(boundary,"CAST(:batch_end AS date)")
         if execution_mode=="proxy":
-            market=c.execute(text(market_sql),{"tickers":tickers,**window_params}).mappings().all()
+            market=[dict(r) for r in c.execute(text(market_sql),{"tickers":tickers,**window_params}).mappings().all()]
+            if kind=="fiis":
+                from modules.quant_execution_evidence import attach_fii_proxy_evidence
+                fii_tickers=sorted(set(tickers)|{"XFIX11"})
+                mp_rows=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
+                    WHERE dataset='MONTHLY_PRICE' AND ticker=ANY(:tickers)"""),{"tickers":fii_tickers}).all())
+                div_rows=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
+                    WHERE dataset='DIVIDENDS' AND ticker=ANY(:tickers)"""),{"tickers":tickers}).all())
+                xfix_mp=mp_rows.pop("XFIX11",None)
+                market=attach_fii_proxy_evidence(market,mp_rows,div_rows,xfix_mp)
         else:
             from modules.quant_execution_evidence import build_market
+            exec_tickers=sorted(set(tickers)|{"XFIX11"}) if kind=="fiis" else tickers
             evidence=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
-                WHERE dataset='EXECUTION_SESSIONS' AND (ticker='IBOV' OR ticker=ANY(:tickers))"""),{"tickers":tickers}).all())
+                WHERE dataset='EXECUTION_SESSIONS' AND (ticker='IBOV' OR ticker=ANY(:tickers))"""),{"tickers":exec_tickers}).all())
             benchmark=c.execute(text("""SELECT payload FROM scope3_market_internal.bolsai_pro_evidence
                 WHERE dataset='MONTHLY_BENCHMARK' AND ticker='IBOV'""")).scalar()
             rank_months=sorted({r["month"] for r in ranks})
@@ -532,7 +617,14 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
                     if window_params["batch_start"].isoformat()<=x["date"]<window_params["batch_end"].isoformat())
             rates=dict(c.execute(text("""SELECT observation_date::text,value FROM scope3_market_internal.financial_reference_rates
                 WHERE series='SGS12' AND unit='percent_daily'""")).all())
-            market=build_market(evidence.pop("IBOV",None),evidence,signals,rates)
+            ibov_cal=evidence.pop("IBOV",None)
+            xfix_exec=evidence.pop("XFIX11",None) if kind=="fiis" and "XFIX11" not in tickers else evidence.get("XFIX11") if kind=="fiis" else None
+            market=build_market(ibov_cal,evidence,signals,rates)
+            if kind=="fiis":
+                from modules.quant_execution_evidence import attach_fii_d1_evidence
+                div_rows=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
+                    WHERE dataset='DIVIDENDS' AND ticker=ANY(:tickers)"""),{"tickers":tickers}).all())
+                market=attach_fii_d1_evidence(market,ibov_cal,evidence,div_rows,xfix_exec)
         manifest=evidence_manifest(c)
     if execution_mode=="d1":
         if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or not signals or market[-1]["month"]!=signals[-1][:7]:

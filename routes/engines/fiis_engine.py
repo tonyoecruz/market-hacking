@@ -17,6 +17,7 @@ high-yield FIIs with unsustainable dividends.
 import pandas as pd
 import numpy as np
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -225,31 +226,42 @@ def _model_bazin_fii(df: pd.DataFrame) -> tuple:
 def _model_magic_fii(df: pd.DataFrame) -> tuple:
     """
     Magic Formula FIIs (Triple Rank)
-    Rank 1: DY descending (highest DY = rank 1)
-    Rank 2: P/VP ascending (lowest P/VP = rank 1)
+    Rank 1: Sustainability-weighted DY descending (DY * sustainability = rank 1)
+    Rank 2: P/VP ascending (lowest non-distorted P/VP = rank 1)
     Rank 3: Liquidity descending (highest volume = rank 1)
+    Filters: Liq > 500K, P/VP 0.45–1.50, split/VP basis consistency guard
     Sort:   Ascending weighted sum (lower = better)
     """
     caveats = []
     df = df.copy()
 
     df['_dy_display'] = _dy_pct(df)
+    pvp = _safe(df, 'pvp')
 
-    # Filter: need positive DY, P/VP, and some liquidity
+    split_ok = pd.Series(True, index=df.index)
+    if _col(df, 'vpa'):
+        vpa = _safe(df, 'vpa')
+        calc_pvp = _safe(df, 'price') / vpa.where(vpa > 0)
+        split_ok = calc_pvp.isna() | ((calc_pvp / pvp.where(pvp > 0) - 1).abs() <= 0.25)
+
+    # Filter: institutional liquidity floor, split-safe P/VP range, positive DY
     df = df[
         (df['_dy_display'] > 0) &
-        (_safe(df, 'pvp') > 0) &
-        (_safe(df, 'liquidezmediadiaria').fillna(0) > 100_000)
+        (pvp >= 0.45) &
+        (pvp <= 1.50) &
+        split_ok &
+        (_safe(df, 'liquidezmediadiaria').fillna(0) > 500_000)
     ]
 
     if df.empty:
         return df, {}, caveats
 
-    df['_rank_dy'] = df['_dy_display'].rank(ascending=False, method='min', na_option='bottom')
+    df['_dy_sust'] = df['_dy_display'] * _sustainability_score(df['_dy_display'])
+    df['_rank_dy'] = df['_dy_sust'].rank(ascending=False, method='min', na_option='bottom')
     df['_rank_pvp'] = _safe(df, 'pvp').rank(ascending=True, method='min', na_option='bottom')
     df['_rank_liq'] = _safe(df, 'liquidezmediadiaria').rank(ascending=False, method='min', na_option='bottom')
 
-    # Weighted sum: DY and P/VP equally important, liquidity as tiebreaker
+    # Weighted sum: sustainability-weighted DY and P/VP equally important, liquidity as tiebreaker
     df['_score'] = df['_rank_dy'] + df['_rank_pvp'] + 0.5 * df['_rank_liq']
 
     df = df.sort_values('_score', ascending=True)
@@ -270,14 +282,22 @@ def _model_qualidade_premium(df: pd.DataFrame) -> tuple:
     # Higher liquidity floor — institutional grade
     df = df[_safe(df, 'liquidezmediadiaria').fillna(0) > 1_000_000]
 
-    # Segment filter (if available)
+    # Segment filter (if available): include brick/multi-property CVM classes,
+    # explicitly exclude paper/receivables/FOF, and do not pass 'Outros' unfiltered.
     if _col(df, 'segmento'):
-        allowed = ['lajes', 'galpões', 'galpoes', 'shoppings', 'shopping',
-                    'logística', 'logistica', 'renda urbana', 'híbrido', 'hibrido',
-                    'corporativ', 'comerci', 'varejo', 'educacional', 'hotel',
-                    'hospital', 'agro', 'industrial', 'tijolo']
-        df = df[df['segmento'].str.lower().fillna('').apply(
-            lambda s: any(a in s for a in allowed)
+        allowed_re = re.compile(
+            r'lajes|galpões|galpoes|shopping|logística|logistica|renda urbana|'
+            r'híbrido|hibrido|corporativ|comerci|varejo|educacional|hotel|'
+            r'hospital|agro|industrial|tijolo|escritórios|escritorios|'
+            r'escritório|escritorio|multicategoria|residencial'
+        )
+        excluded_re = re.compile(
+            r'títulos|titulos|val\. mob|valores mobili|recebíveis|recebiveis|'
+            r'papel|fof|fundo de fundos|(?:^|[^a-z])(?:cri|cra)(?:[^a-z]|$)'
+        )
+        seg = df['segmento'].astype(str).str.lower().fillna('')
+        df = df[seg.apply(
+            lambda s: bool(allowed_re.search(s)) and not bool(excluded_re.search(s))
         )]
     else:
         caveats.append("Segmento não disponível — filtro de tipo de FII omitido.")
