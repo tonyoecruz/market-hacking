@@ -256,6 +256,110 @@ class QuantTests(unittest.TestCase):
         self.assertNotEqual(first["price_series_sha256"]["A0"],third["price_series_sha256"]["A0"])
         self.assertEqual(first["cdi_series_sha256"],third["cdi_series_sha256"])
 
+    def test_36_month_partial_coverage_rebases_only_actual_returns_and_benchmarks(self):
+        # 44 valuation marks include D+1 warmup. All market data exist, but
+        # rankings start in 2025-11, exactly as in the historical coverage gap.
+        first=date(2023,4,1);market=[];rows=[]
+        a=[f"A{i}" for i in range(10)];b=[f"B{i}" for i in range(10)]
+        nav_a=nav_b=100.
+        for i in range(44):
+            signal_month=shift_month(first,i)
+            execution=shift_month(signal_month,1)
+            nav_a*=1.04 if i%2 else 1.005
+            nav_b*=1.03 if i%3 else .99
+            m=signal_month.isoformat()[:7]
+            prices={**dict.fromkeys(a,nav_a),**dict.fromkeys(b,nav_b)}
+            market.append({"month":m,"signal_date":(execution-timedelta(days=1)).isoformat(),
+                "execution_date":execution.isoformat(),"prices":prices,
+                "ibov":100*1.005**i,"cdi_factor":1.01 if i else None})
+            if m>="2025-11":
+                for model,picks in (("planilha:magic",a),("planilha:graham",b),("estrategia_ia",a)):
+                    rows.append({"model":model,"month":m,"eligible":10,"picks":picks})
+        sectors={t:str(i//2) for i,t in enumerate(a+b)}
+        result=evaluate("stocks",rows,market,36,10,sectors=sectors)
+        self.assertEqual(result["window"][0],"2023-11")
+        self.assertEqual(result["window"][-1],"2026-11")
+        full_cdi=result["benchmarks"][0]["after_tax"]
+        self.assertEqual(full_cdi["rate_pct"],15)
+        self.assertEqual(full_cdi["days"],1096)
+        indexed={r["model"]:r for r in result["rows"]}
+        for model in ("planilha:magic","planilha:graham","estrategia_ia_legado"):
+            r=indexed[model]
+            self.assertIsNone(r["metrics"])
+            self.assertIsNone(r["gross"])
+            self.assertIsNone(r["tax"]["return_pct"])
+            self.assertIsNone(r["tax_metrics"])
+            self.assertEqual(r["complete_months"],12)
+            for basis,key in (("net","points"),("gross","gross_points"),("tax","tax_points")):
+                with self.subTest(model=model,basis=basis):
+                    c=r["coverage"][basis]
+                    self.assertEqual((c["from"],c["to"],c["months"]),("2025-11","2026-11",12))
+                    self.assertEqual(c["cdi_days"],365)
+                    self.assertEqual(c["cdi_ir_rate_pct"],17.5)
+                    self.assertAlmostEqual(c["cdi_pct"],(1.01**12-1)*100,places=5)
+                    self.assertAlmostEqual(c["cdi_after_tax_pct"],(1.01**12-1)*82.5,places=5)
+                    self.assertAlmostEqual(c["ibov_pct"],(1.005**12-1)*100,places=5)
+                    self.assertNotEqual(c["cdi_after_tax_pct"],full_cdi["metrics"]["return_pct"])
+                    self.assertTrue(all(p["pct"] is None for p in r[key][:24]))
+                    self.assertEqual(r[key][24]["pct"],0.)
+                    self.assertEqual(c["return_pct"],r[key][-1]["pct"])
+        # The walk-forward candidate paths must recover from the leading gap,
+        # yet train on six completed months strictly before the D+1 signal.
+        walk=indexed["estrategia_ia"]
+        self.assertIsNone(walk["metrics"])
+        self.assertEqual(walk["coverage"]["net"]["from"],"2026-06")
+        self.assertEqual(walk["coverage"]["net"]["months"],5)
+        self.assertEqual(walk["coverage"]["tax"]["months"],5)
+        first_choice=next(c for c in walk["choices"] if c)
+        self.assertLess(first_choice["training_end"],first_choice["signal_date"])
+        self.assertEqual(first_choice["training_start"],"2025-12-01")
+        defensive=indexed["ia_dynamic_defensive"]
+        for basis in ("net","gross","tax"):
+            c=defensive["coverage"][basis]
+            self.assertEqual((c["from"],c["to"],c["months"]),("2025-12","2026-11",11))
+            self.assertAlmostEqual(c["ibov_pct"],(1.005**11-1)*100,places=5)
+            self.assertNotEqual(c["cdi_after_tax_pct"],full_cdi["metrics"]["return_pct"])
+        # A 12-month independently initiated window produces the same partial
+        # results, but is eligible for the integral metrics of that window.
+        short=evaluate("stocks",rows,market,12,10)
+        full=next(r for r in short["rows"] if r["model"]=="planilha:magic")
+        partial=indexed["planilha:magic"]
+        self.assertIsNotNone(full["metrics"])
+        self.assertIsNotNone(full["tax_metrics"])
+        for basis in ("net","gross","tax"):
+            self.assertEqual(full["coverage"][basis],partial["coverage"][basis])
+        empty=indexed["teorico:bazin"]
+        self.assertIsNone(empty["coverage"]["net"])
+        self.assertTrue(all(p["pct"] is None for p in empty["points"]))
+
+    def test_partial_coverage_stops_at_interior_gap_without_bridging(self):
+        rows,market=fixture()
+        for i,row in enumerate(market):
+            row["valuation_date"]=shift_month(date(2025,1,1),i).isoformat()
+        # Rankings are missing at the beginning and again after two actual
+        # holding months. Later rankings do not authorize a fictitious bridge.
+        rows=[r for r in rows if r["month"] not in ("2025-01","2025-04")]
+        result=evaluate("stocks",rows,market,12,10)
+        model=next(r for r in result["rows"] if r["model"]=="planilha:magic")
+        self.assertIsNone(model["metrics"])
+        for basis,key in (("net","points"),("gross","gross_points"),("tax","tax_points")):
+            c=model["coverage"][basis]
+            self.assertEqual((c["from"],c["to"],c["months"]),("2025-02","2025-04",2))
+            self.assertIsNone(model[key][0]["pct"])
+            self.assertEqual(model[key][1]["pct"],0.)
+            self.assertIsNotNone(model[key][3]["pct"])
+            self.assertTrue(all(p["pct"] is None for p in model[key][4:]))
+            self.assertEqual(c["cdi_ir_rate_pct"],22.5)
+        # Never turn missing reference data into a flat benchmark.
+        market[2]["cdi_factor"]=None
+        market[2]["ibov"]=None
+        model=next(r for r in evaluate("stocks",rows,market,12,10)["rows"] if r["model"]=="planilha:magic")
+        c=model["coverage"]["net"]
+        self.assertIsNotNone(c["return_pct"])
+        self.assertIsNone(c["cdi_pct"])
+        self.assertIsNone(c["cdi_after_tax_pct"])
+        self.assertIsNone(c["ibov_pct"])
+
     def test_stock_rank_windows_and_batches(self):
         end=date(2026,12,1)
         for months,expected_start,expected_count in ((12,date(2025,4,1),7),(36,date(2023,4,1),15)):
@@ -397,4 +501,5 @@ class QuantTests(unittest.TestCase):
                     self.assertIsNone(logs.records[0].exc_info)
 
 if __name__=="__main__":unittest.main()
+
 
