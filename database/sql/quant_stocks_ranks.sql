@@ -13,7 +13,7 @@ WITH prices AS MATERIALIZED (
 ), ids AS (
  SELECT ticker,min(cnpj) AS cnpj FROM scope3_market_internal.asset_identity_links
  WHERE asset_type='stocks' AND identity_status IN ('CANDIDATE','ISIN_MATCH') GROUP BY ticker HAVING count(DISTINCT cnpj)=1
-), closes AS (
+), closes AS MATERIALIZED (
  SELECT i.ticker,m.m,m.d,p.adj,prior.close,prior.liq,i.cnpj
  FROM ids i CROSS JOIN months m JOIN prices p ON p.ticker=i.ticker AND p.d=m.d
  JOIN prices prior ON prior.ticker=i.ticker AND prior.d>=m.m-interval '1 month' AND prior.d<m.m
@@ -100,15 +100,22 @@ WITH prices AS MATERIALIZED (
  SELECT e.ticker,date_trunc('month',(x->>'date')::date)::date AS m,(x->>'queda_maximo')::numeric AS drawdown
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x WHERE e.dataset='MONTHLY_DRAWDOWN'
  AND (x->>'date')::date>=CAST(:batch_start AS date)-interval '1 month' AND (x->>'date')::date<CAST(:batch_end AS date)
-), selected AS MATERIALIZED (
- SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout,
-        o.cutoff AS accounting_cutoff,o.delivery_date AS accounting_delivery_date
+), selected_references AS MATERIALIZED (
+ -- Bound the joins by signal date and entity before touching retrospective
+ -- vendor arrays; otherwise the 13-month research queries can spill large
+ -- date-only intermediates even with hash joins enabled.
+ SELECT c.*,o.reference_date,latest.reference_date AS latest_ref,o.layout,
+        o.cutoff AS accounting_cutoff,o.delivery_date AS accounting_delivery_date,o.version
  FROM closes c
  JOIN official_reports latest ON latest.d=c.d AND latest.entity=c.cnpj
- JOIN reports latest_vendor ON latest_vendor.ticker=c.ticker AND latest_vendor.ref=latest.reference_date
  JOIN admissible_reports o ON o.d=c.d AND o.entity=c.cnpj
- JOIN reports r ON r.ticker=c.ticker AND r.ref=o.reference_date
- ORDER BY c.ticker,c.m,r.ref DESC,o.delivery_date DESC,o.version DESC
+), selected AS MATERIALIZED (
+ SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref
+ FROM selected_references c
+ JOIN reports r ON r.ticker=c.ticker AND r.ref=c.reference_date
+ WHERE EXISTS (SELECT 1 FROM reports latest_vendor
+               WHERE latest_vendor.ticker=c.ticker AND latest_vendor.ref=c.latest_ref)
+ ORDER BY c.ticker,c.m,r.ref DESC,c.accounting_delivery_date DESC,c.version DESC
 ), cash AS MATERIALIZED (
  SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'payments') x
