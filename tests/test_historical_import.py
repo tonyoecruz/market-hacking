@@ -35,6 +35,11 @@ class HistoryImportTests(unittest.TestCase):
         rows,src=parse_cdi(json.dumps(synthetic_cdi()).encode())
         self.assertEqual(persist(engine,"ci_cdi","cdi","fixture",rows,src),"SUCCESS")
         self.assertEqual(persist(engine,"ci_cdi","cdi","fixture",rows,src),"EXISTS")
+        self.assertEqual(persist(engine,"ci_cdi","cdi","fixture",rows,src,strict_replay=True),"EXISTS")
+        with self.assertRaises(ValueError):
+            persist(engine,"ci_cdi","cdi","fixture",rows,"f"*64,strict_replay=True)
+        with self.assertRaises(ValueError):
+            persist(engine,"ci_guard","cdi","fixture",rows,src,strict_replay=True,projected_growth_bytes=350_000_000)
         bad=[dict(rows[0],delivery_date="2027-01-01")]
         with self.assertRaises(Exception):persist(engine,"ci_bad","cdi","fixture",bad,src)
         with engine.connect() as c:
@@ -43,6 +48,19 @@ class HistoryImportTests(unittest.TestCase):
             for role in ("anon","authenticated","service_role"):
                 self.assertFalse(c.execute(text("SELECT has_table_privilege(:role,'scope3_market_internal.history_research_rows','SELECT,INSERT,UPDATE,DELETE')"),{"role":role}).scalar())
             self.assertTrue(c.execute(text("SELECT relrowsecurity FROM pg_class WHERE oid='scope3_market_internal.history_research_rows'::regclass")).scalar())
+        # Review candidate only in disposable CI. No production grants are changed.
+        with engine.begin() as c:
+            c.execute(text(Path("database/sql/cvm_history_backfill_role_candidate.sql").read_text()))
+            c.execute(text("SET LOCAL ROLE scope3_cvm_history_backfill"))
+            self.assertEqual(c.execute(text("SELECT count(*) FROM scope3_market_internal.history_research_rows")).scalar(),0)
+            self.assertFalse(c.execute(text("SELECT has_table_privilege(current_user,'scope3_market_internal.history_research_rows','UPDATE,DELETE,TRUNCATE')")).scalar())
+            c.execute(text("""INSERT INTO scope3_market_internal.history_research_batches
+                (batch_id,kind,source,source_digest,row_count)
+                VALUES ('cvm_stock_backfill_2023-q2_v1','stocks','fixture',:digest,1)"""),{"digest":src})
+            c.execute(text("""INSERT INTO scope3_market_internal.history_research_rows
+                (batch_id,cutoff,entity,reference_date,delivery_date,version,source_digest,payload)
+                VALUES ('cvm_stock_backfill_2023-q2_v1','2023-04-27','fixture','2022-12-31','2023-04-10',1,:digest,CAST(:payload AS jsonb))"""),{"digest":src,"payload":'{"publication_allowed":false}'})
+            self.assertEqual(c.execute(text("SELECT count(*) FROM scope3_market_internal.history_research_rows")).scalar(),1)
         engine.dispose()
 
 if __name__=="__main__":unittest.main()

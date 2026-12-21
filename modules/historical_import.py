@@ -91,7 +91,7 @@ def batch_exists(engine,batch_id):
     with engine.connect() as c:
         return c.execute(text("SELECT 1 FROM scope3_market_internal.history_research_batches WHERE batch_id=:id"),{"id":batch_id}).scalar() is not None
 
-def persist(engine,batch_id,kind,source,rows,src):
+def persist(engine,batch_id,kind,source,rows,src,*,projected_growth_bytes=0,strict_replay=False):
     if not 0<len(rows)<=MAX_ROWS:raise ValueError("History row limit")
     if len({(r["cutoff"],r["entity"]) for r in rows})!=len(rows):raise ValueError("Duplicate history identity")
     if sum(len(canonical(rows[i:i+500]).encode()) for i in range(0,len(rows),500))>MAX_PAYLOAD:raise ValueError("History byte limit")
@@ -100,9 +100,15 @@ def persist(engine,batch_id,kind,source,rows,src):
         c.execute(text("SET LOCAL statement_timeout='30s'"))
         if not c.execute(text("SELECT pg_try_advisory_xact_lock(731029469)")).scalar():
             return "BUSY"
-        if c.execute(text("SELECT 1 FROM scope3_market_internal.history_research_batches WHERE batch_id=:id"),{"id":batch_id}).scalar():
+        existing=c.execute(text("SELECT kind,source,source_digest,row_count FROM scope3_market_internal.history_research_batches WHERE batch_id=:id"),{"id":batch_id}).first()
+        if existing:
+            if strict_replay:
+                actual=c.execute(text("SELECT count(*) FROM scope3_market_internal.history_research_rows WHERE batch_id=:id"),{"id":batch_id}).scalar()
+                if tuple(existing)!=(kind,source,src,len(rows)) or actual!=len(rows):
+                    raise ValueError("Existing batch differs; review without overwrite")
             return "EXISTS"
-        if c.execute(text("SELECT pg_database_size(current_database())")).scalar()>MAX_DB_BYTES:
+        limit=MAX_DB_BYTES-10_000_000 if strict_replay else MAX_DB_BYTES
+        if projected_growth_bytes<0 or c.execute(text("SELECT pg_database_size(current_database())")).scalar()+projected_growth_bytes>limit:
             raise ValueError("Database storage guard")
         c.execute(text("""INSERT INTO scope3_market_internal.history_research_batches
             (batch_id,kind,source,source_digest,row_count) VALUES (:id,:kind,:source,:digest,:n)"""),
@@ -116,6 +122,8 @@ def persist(engine,batch_id,kind,source,rows,src):
             c.execute(stmt,{"id":batch_id,"rows":canonical(rows[start:start+500])})
         actual=c.execute(text("SELECT count(*) FROM scope3_market_internal.history_research_rows WHERE batch_id=:id"),{"id":batch_id}).scalar()
         if actual!=len(rows):raise ValueError("Incomplete persisted batch")
+        if strict_replay and c.execute(text("SELECT pg_database_size(current_database())")).scalar()>limit:
+            raise ValueError("Database storage guard after insert")
     return "SUCCESS"
 
 def memory_headroom():

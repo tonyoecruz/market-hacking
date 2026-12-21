@@ -8,17 +8,21 @@ from scripts.reconstruct_stock_history import filing_metadata,as_of_documents,av
 from modules.cvm_fundamentals import load_financial_statements
 from modules.historical_import import CUTOFFS,canonical,digest
 
-def load_documents():
+DEFAULT_SOURCES = (("dfp",2024),("dfp",2025),("dfp",2026),("itr",2025),("itr",2026))
+
+def load_documents(sources=DEFAULT_SOURCES):
     metas={"dfp":defaultdict(set),"itr":defaultdict(set)}
     docs={"dfp":{},"itr":{}}
     hashes={}
-    for kind,year in (("dfp",2024),("dfp",2025),("dfp",2026),("itr",2025),("itr",2026)):
+    for kind,year in sources:
         path,member=SOURCES[kind]
         raw=download(BASE+path.format(year=year))
         hashes[f"{kind}_{year}"]=digest(raw)
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             metadata=filing_metadata(z,member.format(year=year))
             data=load_financial_statements(kind,year,all_versions=True,supplied_archive=z)
+        if sources!=DEFAULT_SOURCES and not (set(metadata)&set(data)):
+            raise ValueError("No exact receipt/version matches in selected CVM archive")
         del raw
         for k,v in metadata.items():metas[kind][k].update(v)
         for k,v in data.items():

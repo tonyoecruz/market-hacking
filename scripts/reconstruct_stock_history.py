@@ -80,4 +80,132 @@ def main():
            "net_income_valid":sum(v["net_income_status"]=="VALID" for v in records.values()),
            "valid_parent_profit_and_equity":sum(v["net_income_status"]=="VALID" and v["balance_status"]=="VALID" and v.get("parent_equity") is not None and v.get("parent_net_income_ttm") is not None for v in records.values())}
         print("STOCK_HISTORY_SNAPSHOT",json.dumps(r),flush=True)
-if __name__=="__main__":main()
+# Backfill is explicitly opt-in. The original no-argument audit remains read-only.
+# Frozen month-end dates actually delivered by the IBOV benchmark used by
+# quant_stocks_ranks.sql; read from Supabase on 2026-12-21 (not estimated).
+# SQL requires delivery_date < ranking date, so allow receipts through the
+# previous calendar day; the trading/execution dates remain engine-owned.
+BENCHMARK_SOURCE_SHA256 = "1a0750b45f477c4d60e6f3380140f4a9009123322b810674682fc94abba62e7d"
+RANKING_DATES = tuple(date.fromisoformat(d) for d in """
+2023-04-28 2023-05-31 2023-06-30 2023-07-31 2023-08-31 2023-09-29
+2023-10-31 2023-11-30 2023-12-28
+2024-01-31 2024-02-29 2024-03-28 2024-04-30 2024-05-31 2024-06-28
+2024-07-31 2024-08-30 2024-09-30 2024-10-31 2024-11-29 2024-12-30
+2025-01-31 2025-02-28 2025-03-31 2025-04-30 2025-05-30 2025-06-30
+2025-07-31 2025-08-29 2025-09-30 2025-10-31
+""".split())
+
+def quarter_cutoffs(quarter):
+    from datetime import timedelta
+    from re import fullmatch
+    if not fullmatch(r"20(23|24|25)-Q[1-4]", quarter):
+        raise ValueError("Invalid quarter")
+    year, q = int(quarter[:4]), int(quarter[-1])
+    dates = [d-timedelta(days=1) for d in RANKING_DATES
+             if d.year == year and (d.month-1)//3+1 == q]
+    if not dates:
+        raise ValueError("Quarter outside backfill window")
+    return dates
+
+def quarter_sources(quarter):
+    year = quarter_cutoffs(quarter)[0].year
+    # Include the previous year's ITRs and two annual bases: a March/April
+    # cutoff may still depend on last year's ITR and its preceding DFP.
+    return (("dfp", year-2), ("dfp", year-1), ("dfp", year),
+            ("itr", year-1), ("itr", year))
+
+def prepare_quarter(quarter):
+    from modules.historical_stock_import import load_documents, accounting_rows
+    from modules.historical_import import canonical, digest
+    cutoffs = quarter_cutoffs(quarter)
+    metas, docs, hashes = load_documents(quarter_sources(quarter))
+    rows, source_digest = accounting_rows(metas, docs, hashes, cutoffs=cutoffs)
+    counts = Counter(row["cutoff"] for row in rows)
+    if set(counts) != {d.isoformat() for d in cutoffs} or min(counts.values()) < 100:
+        raise ValueError("Incomplete quarter coverage; no import")
+    # The exact rendered rows, not only the ZIP hashes, bind approval.
+    from datetime import timedelta
+    for row in rows:
+        row["payload"]["ranking_date"] = (date.fromisoformat(row["cutoff"])+timedelta(days=1)).isoformat()
+        row["payload"]["benchmark_source_sha256"] = BENCHMARK_SOURCE_SHA256
+    raw = canonical(rows).encode()
+    row_digest = digest(raw)
+    estimate = max(2200 * len(rows), 2 * len(raw))
+    plan = {"quarter": quarter, "batch_id": "cvm_stock_backfill_" + quarter.lower() + "_v1",
+            "cutoffs": dict(sorted(counts.items())), "rows": len(rows),
+            "valid_accounting": sum(r["payload"]["accounting_status"] == "VALID" for r in rows),
+            "source_archive_digests": hashes, "source_digest": source_digest,
+            "benchmark_source_sha256": BENCHMARK_SOURCE_SHA256,
+            "row_sha256": row_digest,
+            "batch_digest": digest(canonical({"archives": source_digest, "rows": row_digest, "benchmark": BENCHMARK_SOURCE_SHA256}).encode()),
+            "estimated_growth_bytes": estimate}
+    return rows, plan
+
+def apply_quarter(rows, plan, approved_digest):
+    if approved_digest != plan["row_sha256"]:
+        raise ValueError("Dry-run digest mismatch; regenerate and review the plan")
+    import os
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+    from modules.historical_import import persist
+    value = os.environ.get("CVM_HISTORY_BACKFILL_DATABASE_URL")
+    if not value:
+        raise ValueError("Dedicated backfill database credential is missing")
+    url = make_url(value)
+    if (url.drivername not in ("postgresql", "postgresql+psycopg2") or
+        url.query.get("sslmode") != "verify-full" or
+        set(url.query) != {"sslmode", "sslrootcert"} or
+        not os.path.isfile(url.query.get("sslrootcert", ""))):
+        raise ValueError("Verified TLS PostgreSQL connection required")
+    engine = create_engine(url, hide_parameters=True, pool_pre_ping=True,
+                           connect_args={"connect_timeout": 10})
+    try:
+        # Reject a general-purpose admin connection even if its URL is valid.
+        with engine.connect() as c:
+            allowed = c.execute(text("""SELECT
+                pg_has_role(current_user,'scope3_cvm_history_backfill','USAGE')
+                AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+                AND NOT has_schema_privilege(current_user,'scope3_market_internal','CREATE')
+                AND NOT has_table_privilege(current_user,'scope3_market_internal.history_research_rows','UPDATE,DELETE,TRUNCATE')
+                AND NOT has_table_privilege(current_user,'scope3_market_internal.history_research_batches','UPDATE,DELETE,TRUNCATE')
+                FROM pg_roles WHERE rolname=current_user""")).scalar()
+            if not allowed:
+                raise ValueError("Dedicated append-only role required")
+        result = persist(engine, plan["batch_id"], "stocks",
+            "CVM DFP/ITR official receipt/version/ID_DOC, historical quarterly backfill",
+            rows, plan["batch_digest"], projected_growth_bytes=plan["estimated_growth_bytes"],
+            strict_replay=True)
+        if result not in ("SUCCESS", "EXISTS"):
+            raise RuntimeError("Batch busy; retry the same quarter")
+        return result
+    finally:
+        engine.dispose()
+
+def backfill_cli(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description="One independent CVM historical quarter")
+    parser.add_argument("--quarter", required=True)
+    parser.add_argument("--mode", choices=("dry-run", "apply"), default="dry-run")
+    parser.add_argument("--expected-digest", default="")
+    args = parser.parse_args(argv)
+    if args.mode == "apply" and not __import__("re").fullmatch(r"[0-9a-f]{64}", args.expected_digest):
+        parser.error("apply requires the approved row_sha256 from dry-run")
+    try:
+        rows, plan = prepare_quarter(args.quarter)
+        print("CVM_BACKFILL_PLAN", json.dumps(plan, sort_keys=True), flush=True)
+        if args.mode == "dry-run":
+            print("CVM_BACKFILL_DRY_RUN database_writes=0", flush=True)
+        else:
+            print("CVM_BACKFILL_RESULT", apply_quarter(rows, plan, args.expected_digest), flush=True)
+    except Exception as exc:
+        # DB driver exceptions may contain URLs or payloads: do not print them.
+        print("CVM_BACKFILL_BLOCKED", type(exc).__name__, flush=True)
+        return 1
+    return 0
+
+if __name__=="__main__":
+    import sys
+    if len(sys.argv)==1:
+        main()
+    else:
+        raise SystemExit(backfill_cli())
