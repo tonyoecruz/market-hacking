@@ -1,4 +1,5 @@
 name: CVM official historical backfill (one quarter)
+
 on:
   workflow_dispatch:
     inputs:
@@ -28,11 +29,14 @@ on:
         description: "Required for apply: row_sha256 from successful dry-run of same quarter"
         type: string
         required: false
+
 permissions:
   contents: read
+
 concurrency:
   group: cvm-historical-backfill
   cancel-in-progress: false
+
 jobs:
   dry-run:
     if: inputs.mode == 'dry-run'
@@ -51,6 +55,7 @@ jobs:
         env:
           QUARTER: ${{ inputs.quarter }}
         run: python -m scripts.reconstruct_stock_history --quarter "$QUARTER" --mode dry-run
+
   apply:
     if: inputs.mode == 'apply' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -65,6 +70,89 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install requests==2.32.5 sqlalchemy==2.0.59 psycopg2-binary==2.9.13
       - run: python -m unittest discover -s tests -p test_historical_reconstruction.py
+      - name: Safe DB connection preflight
+        env:
+          CVM_HISTORY_BACKFILL_DATABASE_URL: ${{ secrets.CVM_HISTORY_BACKFILL_DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          import os, re
+          from sqlalchemy import create_engine, text
+          from sqlalchemy.engine import make_url
+
+          val = os.environ.get("CVM_HISTORY_BACKFILL_DATABASE_URL", "")
+          if not val:
+              print("PREFLIGHT_ERR secret_missing=true")
+              raise SystemExit(1)
+
+          nl = ("\n" in val or "\r" in val)
+          print("PREFLIGHT_RAW", f"edge_ws={val != val.strip()}", f"newline={nl}")
+          url = make_url(val)
+          user = url.username or ""
+          pw = url.password or ""
+          host = url.host or ""
+          query = dict(url.query)
+          cert = query.get("sslrootcert", "")
+          pw_brackets = ("[" in pw or "]" in pw)
+
+          print(
+              "PREFLIGHT_URL",
+              f"driver_ok={url.drivername in ('postgresql', 'postgresql+psycopg2')}",
+              f"user_starts_scope3={user.startswith('scope3_cvm_history_backfill_login.')}",
+              f"user_missing_3={user.startswith('scope_cvm_history_backfill_login.')}",
+              f"pw_has_brackets={pw_brackets}",
+              f"pw_is_64_hex={bool(re.fullmatch(r'[0-9a-fA-F]{64}', pw))}",
+              f"host_pooler={host.endswith('.pooler.supabase.com')}",
+              f"host_direct={host.endswith('.supabase.co')}",
+              f"port={url.port}",
+              f"sslmode={query.get('sslmode', '')}",
+              f"query_keys={sorted(query.keys())}",
+              f"cert_exists={os.path.isfile(cert)}",
+          )
+
+          eng = create_engine(url, hide_parameters=True, pool_pre_ping=True, connect_args={"connect_timeout": 10})
+          try:
+              with eng.connect() as c:
+                  c.execute(text("SELECT 1"))
+              print("PREFLIGHT_DB_OK")
+          except Exception as exc:
+              orig = getattr(exc, "orig", None)
+              code = getattr(orig, "pgcode", None)
+              code_s = code if isinstance(code, str) and re.fullmatch(r"[0-9A-Z]{5}", code) else "none"
+              orig_t = type(orig).__name__ if orig is not None else "none"
+              msg = str(orig if orig is not None else exc).lower()
+              if any(k in msg for k in ("certificate", "ssl error", "ssl connection", "self-signed", "self signed", "unknown ca", "common name", "does not match", "verify failed", "root cert", "no such file", "bad record mac", "no encryption", "tls")):
+                  tag = "ssl_tls_verify_failed"
+              elif any(k in msg for k in ("password authentication failed", "authentication failed", "scram", "fe_sendauth")):
+                  tag = "auth_password_failed"
+              elif "tenant or user not found" in msg:
+                  tag = "tenant_or_user_not_found"
+              elif "role" in msg and "does not exist" in msg:
+                  tag = "role_not_found"
+              elif "database" in msg and "does not exist" in msg:
+                  tag = "database_not_found"
+              elif any(k in msg for k in ("too many connections", "max clients", "connection limit")):
+                  tag = "pool_exhausted"
+              elif "timeout" in msg or "timed out" in msg:
+                  tag = "connection_timeout"
+              elif "connection refused" in msg:
+                  tag = "connection_refused"
+              elif any(k in msg for k in ("could not translate host name", "name or service not known")):
+                  tag = "dns_resolution_failed"
+              elif "network is unreachable" in msg:
+                  tag = "network_unreachable"
+              elif any(k in msg for k in ("server closed the connection", "connection closed", "ssl syscall error", "connection reset", "terminated abnormally")):
+                  tag = "server_closed_connection"
+              elif "permission denied" in msg:
+                  tag = "permission_denied"
+              elif "no pg_hba.conf" in msg or "pg_hba" in msg:
+                  tag = "pg_hba_rejected"
+              else:
+                  tag = "other"
+              print(f"PREFLIGHT_DB_ERR exc={type(exc).__name__} orig={orig_t} tag={tag} pgcode={code_s}")
+              raise SystemExit(1)
+          finally:
+              eng.dispose()
+          PY
       - name: Verify reviewed digest and persist one atomic batch
         env:
           QUARTER: ${{ inputs.quarter }}
