@@ -1,9 +1,19 @@
 import unittest
+from pathlib import Path
 from modules.fii_research_comparison import summarize
 from modules.stock_research_comparison import MODELS
 from routes.engines.historical_strategy_runner import registry
 
 class StockResearchTests(unittest.TestCase):
+    def test_stock_research_official_reports_require_valid_accounting(self):
+        root=Path(__file__).resolve().parents[1]/"database"/"sql"
+        for filename,cte in (("ai_v3_hybrid.sql","st_official_reports"),
+                             ("stock_research_comparison.sql","official_reports")):
+            with self.subTest(filename=filename):
+                sql=(root/filename).read_text(encoding="utf-8")
+                reports=sql.split(cte+" AS MATERIALIZED (",1)[1].split("),",1)[0]
+                self.assertIn("AND s.payload->>'accounting_status' = 'VALID'",reports)
+
     def test_model_coverage(self):
         self.assertEqual(set(MODELS),set(registry('stocks')))
         self.assertTrue(set(MODELS)<=set(registry("stocks")))
