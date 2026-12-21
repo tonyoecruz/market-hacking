@@ -163,10 +163,13 @@ def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=
 
 def simulate(ranks,market,freq,policy,fee,start=0,end=None,weighting="linear"):
     end=len(market)-1 if end is None else end
-    h={};factors=[];turn=[];targets=[];costs=[];trades=[];valid=True
+    # Missing leading observations are not investment returns. Start a distinct
+    # partial simulation at the first covered scheduled rebalance, then stop
+    # permanently on any gap after the first completed holding interval.
+    h={};factors=[];turn=[];targets=[];costs=[];trades=[];valid=True;began=False
     signal_targets=[weights(ranks.get(market[start+((j-start)//freq)*freq]["month"],[]),weighting) for j in range(start,end)]
     for i in range(start,end):
-        if not valid:
+        if not valid or (not began and (i-start)%freq!=0):
             trades.append(None);factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
         old=sum(h.values()) if h else 1.
         before=dict(h);tx=cost=0.
@@ -192,12 +195,16 @@ def simulate(ranks,market,freq,policy,fee,start=0,end=None,weighting="linear"):
                     else:valid=False
                 else:h,tx,cost=trade(h,target,fee,True)
         if not valid:
+            if not began:valid=True;h={}
+            trades.append(None);factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
+        h2=advance(h,market[i]["prices"],market[i+1]["prices"])
+        if h2 is None:
+            valid=not began
+            if not began:h={}
             trades.append(None);factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
         trades.append({"before":before,"after":dict(h),"reset":policy=="reset" and (i-start)%freq==0})
         total=sum(h.values());targets.append({t:v/total for t,v in h.items()})
-        h2=advance(h,market[i]["prices"],market[i+1]["prices"])
-        if h2 is None:
-            valid=False;factors.append(None);turn.append(None);costs.append(None);continue
+        began=True
         factors.append(sum(h2.values())/old);turn.append(tx);costs.append(cost);h=h2
     return {"factors":factors,"turn":turn,"targets":targets,"signal_targets":signal_targets,"costs":costs,"trades":trades}
 
@@ -256,12 +263,14 @@ def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain',weightin
             elif len(keep)==len(h):h=keep;tx=cost=0.
             else:h,tx,cost=trade(h,target,fee)
         else:h,tx,cost=trade(h,target,fee)
+        h2=advance(h,market[i]["prices"],market[i+1]["prices"])
+        if h2 is None:
+            broken=began
+            if not began:h={}
+            trades.append(None);choices.append(None);factors.append(None);turn.append(None);costs.append(None);continue
         trades.append({"before":before,"after":dict(h),"reset":policy=="reset"})
         began=True;last_rebalance=i
         choices.append({"entry":market[i]["month"],"training_start":market[train_end-TRAIN].get("execution_date",market[train_end-TRAIN]["month"]),"training_end":market[train_end].get("execution_date",market[train_end]["month"]),"signal_date":market[i].get("signal_date"),"execution_date":market[i].get("execution_date"),"models":[{"model":m,"frequency":f,"policy":p} for m,f,p in chosen]})
-        h2=advance(h,market[i]["prices"],market[i+1]["prices"])
-        if h2 is None:
-            broken=True;factors.append(None);turn.append(None);costs.append(None);continue
         factors.append(sum(h2.values())/old);turn.append(tx);costs.append(cost);h=h2
     return {"factors":factors,"turn":turn,"choices":choices,"costs":costs,"trades":trades}
 
@@ -316,6 +325,25 @@ def cdi_after_tax(factors, market):
         net.append(redeem/previous);previous=redeem
     return {"days":days,"rate_pct":pct(rate(days)),"factors":net}
 
+def point_coverage(points,market,cdi,ibov):
+    """Describe a contiguous plotted interval, with references rebased at its own
+    first valuation. Months count realized holding intervals, not chart marks.
+    An isolated zero and a disconnected curve are not valid return histories.
+    """
+    if len(points)!=len(market) or len(cdi)!=len(market)-1 or len(ibov)!=len(cdi):
+        return None
+    actual=[i for i,p in enumerate(points) if p["pct"] is not None]
+    if len(actual)<2 or actual!=list(range(actual[0],actual[-1]+1)):
+        return None
+    a,b=actual[0],actual[-1]
+    cash=cdi[a:b];index=ibov[a:b]
+    ct=cdi_after_tax(cash,market[a:b+1])
+    return {"from":market[a]["month"],"to":market[b]["month"],"months":b-a,
+        "return_pct":points[b]["pct"],"cdi_pct":pct(prod(cash)-1) if all(positive(x) for x in cash) else None,
+        "cdi_after_tax_pct":pct(prod(ct["factors"])-1) if ct else None,
+        "cdi_days":ct["days"] if ct else None,"cdi_ir_rate_pct":ct["rate_pct"] if ct else None,
+        "ibov_pct":pct(prod(index)-1) if all(positive(x) for x in index) else None}
+
 def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0,sectors=None):
     if weighting not in ("linear","equal") or type(sector_cap) is not int or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks"):raise ValueError("invalid risk options")
     if not positive(initial_brl) or not isinstance(stock_exemption,bool):raise ValueError("invalid tax parameters")
@@ -352,7 +380,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
             m=metrics(r["factors"],cdi[i:i+3])
             entry.append({"entry":dates[i],"return_pct":m["return_pct"] if m else None,"beat_cdi":m["excess_cdi_pp"]>0 if m else None})
         rows.append({"model":"estrategia_ia_legado" if model=="estrategia_ia" else model,"metrics":score,"gross":metrics(gross["factors"],bench,ib),
-            "tax":tax_simulation(net,market,start,kind,fee,stock_exemption,initial_brl),"points":line(net["factors"],window),"gross_points":line(gross["factors"],window),"matrix":matrix,"rolling":rolling(full["factors"],cdi),"entry_sensitivity":entry,"complete_months":sum(positive(f) for f in net["factors"]),"regime":regime_summary(net["factors"],bench,ib)})
+            "tax":tax_simulation(net,market,start,kind,fee,stock_exemption,initial_brl),"points":line(net["factors"],window,True),"gross_points":line(gross["factors"],window,True),"matrix":matrix,"rolling":rolling(full["factors"],cdi),"entry_sensitivity":entry,"complete_months":sum(positive(f) for f in net["factors"]),"regime":regime_summary(net["factors"],bench,ib)})
     ai=walk_forward(paths,market,cdi,fee,start,weighting=weighting,sectors=sectors,sector_cap=sector_cap)
     # Gross version uses identical chosen net-trained targets, not re-selection on gross history.
     ai_gross=walk_forward(paths,market,cdi,0,start,weighting=weighting,sectors=sectors,sector_cap=sector_cap)
@@ -395,8 +423,10 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
     cdi_tax=cdi_after_tax(bench,market[start:])
     for r in rows:
         factors=r["tax"].get("factors",[])
-        r["tax_points"]=line(factors,window,r["model"]=="ia_dynamic_defensive") if len(factors)==months else []
+        r["tax_points"]=line(factors,window,True) if len(factors)==months else []
         r["tax_metrics"]=metrics(factors,cdi_tax["factors"],ib) if cdi_tax else None
+        r["coverage"]={basis:point_coverage(r[key],market[start:],bench,ib)
+            for basis,key in (("net","points"),("gross","gross_points"),("tax","tax_points"))}
     cdi_net={"days":cdi_tax["days"],"rate_pct":cdi_tax["rate_pct"],
         "points":line(cdi_tax["factors"],window),
         "metrics":metrics(cdi_tax["factors"],cdi_tax["factors"],ib)} if cdi_tax else None
@@ -407,7 +437,7 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
         "window":window,"risk":{"weighting":weighting,"sector_cap":sector_cap,"sector_basis":"CURRENT_STOCK_CLASSIFICATION_NOT_POINT_IN_TIME" if sector_cap else None},"rows":rows,"benchmarks":[{"model":"CDI","points":line(bench,window),"metrics":metrics(bench,bench,ib),"after_tax":cdi_net},{"model":"IBOV","points":line(ib,window),"metrics":metrics(ib,bench,ib)}],
         "fees":{"b3_per_side_pct":pct(FEE),"slippage_per_side_pct":spread_bps/100,"ir_status":"ESTIMATE_ADJUSTED_PRICE_PROXY","initial_brl":initial_brl,"stock_exemption":stock_exemption},
         "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":"ATENÇÃO — série ajustada do fornecedor não homologada."},
-        "limitations":["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; peso igualitário restaura 10% por ativo no rebalanceamento, pagando custos sobre diferenças. Trava setorial usa classificação atual, não histórica, exclui setores desconhecidos e bloqueia carteiras sem dez elegíveis. Magic Formula e Greenblatt pertencem à mesma família na IA. A matriz não elege vencedor retrospectivo."]}
+        "limitations":["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; peso igualitário restaura 10% por ativo no rebalanceamento, pagando custos sobre diferenças. Trava setorial usa classificação atual, não histórica, exclui setores desconhecidos e bloqueia carteiras sem dez elegíveis. Magic Formula e Greenblatt pertencem à mesma família na IA. A matriz não elege vencedor retrospectivo.","Cobertura parcial: início na primeira observação executável, sem preencher meses ausentes; após a primeira lacuna posterior à entrada, o trecho termina. As referências parciais são reiniciadas na mesma data e não entram na classificação da janela integral."]}
 
 # A D+1 signal cannot use the immediately preceding return ending after that signal.
 # Six completed momentum/training returns therefore need seven earlier boundaries.
@@ -503,4 +533,5 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
     result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
     if result["status"]=="EXPLORATORY_ONLY":result["provenance"]["upstream_manifest"]=manifest
     return result
+
 
