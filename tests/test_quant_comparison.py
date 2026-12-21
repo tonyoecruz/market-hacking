@@ -650,22 +650,27 @@ class QuantTests(unittest.TestCase):
         self.assertNotIn("|outros",sql)
         self.assertIn("liq>500000 AND pvp BETWEEN .45 AND 1.50 AND NOT split_pvp_mismatch",sql)
         self.assertIn("ORDER BY (dy*sustain) DESC",sql)
+        self.assertIn("h.reference_date>=m.d-interval '270 days'",sql)
+        self.assertIn("FROM property_signals WHERE liq>500000 AND vacancy<.10 AND pvp<1.20 AND property_count>3",sql)
         # Ensure stock ranking SQL and VALID accounting guard were untouched.
         stock_sql=(ROOT/"quant_stocks_ranks.sql").read_text(encoding="utf-8")
         self.assertIn("AND s.payload->>'accounting_status' = 'VALID'",stock_sql)
 
-        # Qualidade Premium accepts Multicategoria / Escritórios / Residencial brick FIIs, rejects Papel/Recebíveis/Outros.
+        # Qualidade Premium accepts Multicategoria / Escritórios / Residencial brick FIIs with >500k liquidity,
+        # rejects <=500k liquidity and Papel/Recebíveis/Outros.
         rows=[]
         segs=["Multicategoria","Escritórios","Residencial","Logística","Shoppings",
               "Lajes Corporativas","Híbrido","Hospital","Multicategoria","Escritórios",
-              "Outros","Títulos e Val. Mob.","Recebíveis Imobiliários","Multicategoria - CRI"]
+              "Outros","Títulos e Val. Mob.","Recebíveis Imobiliários","Multicategoria - CRI","Logística"]
         for i,seg in enumerate(segs):
+            liq=400_000. if i==14 else 750_000. if i in (8,9) else 1_500_000.
             rows.append(dict(ticker=f"QP{i:02}11",price=100.,dy=.09,pvp=.95,
-                             liquidezmediadiaria=1_500_000.,vacancia=.04,qtd_imoveis=5,segmento=seg))
+                             liquidezmediadiaria=liq,vacancia=.04,qtd_imoveis=5,segmento=seg))
         df_qp=pd.DataFrame(rows)
         ranked_qp,_,_=apply_fiis_strategy(df_qp,"qualidade_premium")
         self.assertEqual(len(ranked_qp),10)
-        self.assertFalse(set(ranked_qp.ticker)&{"QP1011","QP1111","QP1211","QP1311"})
+        self.assertTrue({"QP0811","QP0911"}.issubset(set(ranked_qp.ticker)))
+        self.assertFalse(set(ranked_qp.ticker)&{"QP1011","QP1111","QP1211","QP1311","QP1411"})
 
         # Magic FII blocks low liquidity (<=500k), split-distorted P/VP, and ranks sustainable DY above yield traps.
         df_magic=pd.DataFrame([

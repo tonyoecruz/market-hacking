@@ -274,13 +274,13 @@ def _model_qualidade_premium(df: pd.DataFrame) -> tuple:
     """
     Qualidade Premium (Tijolo Seguro — Institutional Grade)
     Composite: 30% quality + 30% DY + 20% P/VP sweet spot + 20% sustainability
-    Filters: Segment, Vacância < 10%, P/VP < 1.20, Liq > 1M
+    Filters: Segment, Vacância < 10%, P/VP < 1.20, Liq > 500K
     """
     caveats = []
     df = df.copy()
 
-    # Higher liquidity floor — institutional grade
-    df = df[_safe(df, 'liquidezmediadiaria').fillna(0) > 1_000_000]
+    # Institutional liquidity floor aligned across verified FII strategies
+    df = df[_safe(df, 'liquidezmediadiaria').fillna(0) > 500_000]
 
     # Segment filter (if available): include brick/multi-property CVM classes,
     # explicitly exclude paper/receivables/FOF, and do not pass 'Outros' unfiltered.

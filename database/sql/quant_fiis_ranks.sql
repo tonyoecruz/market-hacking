@@ -63,7 +63,7 @@ WITH prices AS (
  SELECT weighted_vacancy_raw,property_count,segment
  FROM scope3_market_internal.cvm_fii_property_history h
  WHERE h.cnpj=i.cnpj AND h.isin=i.isin AND h.delivery_date<m.d
- AND h.reference_date>=m.d-interval '180 days'
+ AND h.reference_date>=m.d-interval '270 days'
  AND h.weighted_vacancy_raw BETWEEN 0 AND 1
  ORDER BY h.reference_date DESC,h.delivery_date DESC,h.version DESC,h.source_digest LIMIT 1
  ) q ON true
@@ -74,7 +74,7 @@ WITH prices AS (
 ), premium AS (
  SELECT m,ticker,'qualidade_premium' AS model,
  .30*quality+.30*least(1,dy/.10)+.20*greatest(0,1-greatest(.85-pvp,pvp-1.10,0)/.30)+.20*sustain AS score
- FROM property_signals WHERE liq>1000000 AND vacancy<.10 AND pvp<1.20 AND property_count>3
+ FROM property_signals WHERE liq>500000 AND vacancy<.10 AND pvp<1.20 AND property_count>3
  AND lower(segment) ~ 'lajes|galpões|galpoes|shopping|logística|logistica|renda urbana|híbrido|hibrido|corporativ|comerci|varejo|educacional|hotel|hospital|agro|industrial|tijolo|escritórios|escritorios|escritório|escritorio|multicategoria|residencial'
  AND lower(segment) !~ 'títulos|titulos|val\. mob|valores mobili|recebíveis|recebiveis|papel|fof|fundo de fundos|(^|[^a-z])(cri|cra)([^a-z]|$)'
 ), ranked AS (
