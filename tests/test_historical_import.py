@@ -97,4 +97,49 @@ class HistoryImportTests(unittest.TestCase):
                     strict_replay=True,reject_overlapping_rankings=True)
         engine.dispose()
 
+class AccountingLagRegression(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("SCOPE3_TEST_POSTGRES_URL"),"isolated PostgreSQL required")
+    def test_actual_ctes_fallback_only_from_timely_valid_latest(self):
+        # Execute the identical selection CTEs in all three SQL files on
+        # synthetic immutable snapshots (no production tables or roles).
+        engine=create_engine(os.environ["SCOPE3_TEST_POSTGRES_URL"])
+        old={"source":"itr","version":1,"delivered":"2023-11-10","reference":"2023-09-30","document_id":"old"}
+        annual={"source":"dfp","version":1,"delivered":"2024-03-20","reference":"2023-12-31","document_id":"new"}
+        revised={**old,"version":2,"document_id":"revision","delivered":"2024-03-22"}
+        data=[]
+        def row(entity,cutoff,ref,delivery,status,docs):
+            data.append(dict(batch_id="prior" if cutoff=="2024-02-28" else "current",
+                cutoff=cutoff,entity=entity,reference_date=ref,delivery_date=delivery,version=1,
+                payload=dict(accounting_status=status,accounting_layout="GENERAL",
+                    ranking_date=(date.fromisoformat(cutoff)+timedelta(days=1)).isoformat(),documents=docs)))
+        for entity in ("ok","review","missing","prior_review","revised","same_day","already_admissible"):
+            row(entity,"2024-02-28","2023-09-30","2023-11-10",
+                "REVIEW" if entity=="prior_review" else "VALID",[old])
+            if entity=="missing":continue  # tombstone / absent newest record
+            row(entity,"2024-03-27","2023-09-30" if entity=="already_admissible" else "2023-12-31",
+                "2024-03-28" if entity=="same_day" else "2024-03-20",
+                "REVIEW" if entity=="review" else "VALID",
+                [revised,annual] if entity=="revised" else [old,annual])
+        seed="""WITH fixture_rows AS (
+          SELECT * FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(
+            batch_id text,cutoff date,entity text,reference_date date,delivery_date date,version int,payload jsonb)
+        ), fixture_batches AS (SELECT DISTINCT batch_id,'stocks' AS kind FROM fixture_rows),
+        """
+        try:
+            with engine.connect() as c:
+                self.assertEqual(c.execute(text("SELECT date '2024-03-28'-date '2023-12-31'")).scalar(),88)
+                for filename,prefix in (("quant_stocks_ranks.sql",""),("stock_research_comparison.sql",""),("ai_v3_hybrid.sql","st_")):
+                    sql=Path("database/sql",filename).read_text()
+                    a=sql.index(prefix+"stock_snapshots AS MATERIALIZED (")
+                    b=sql.index("), "+prefix+"growth_reports AS MATERIALIZED (",a)
+                    ct=sql[a:b]+")"
+                    ct=ct.replace("scope3_market_internal.history_research_rows","fixture_rows").replace("scope3_market_internal.history_research_batches","fixture_batches")
+                    statement=seed+prefix+"months AS (SELECT date '2024-03-28' AS d), "+ct
+                    statement+=" SELECT entity,reference_date,cutoff,delivery_date FROM "+prefix+"admissible_reports ORDER BY entity"
+                    result=c.execute(text(statement),{"rows":json.dumps(data),"batch_end":date(2024,4,1)}).all()
+                    self.assertEqual(result,[
+                        ("already_admissible",date(2023,9,30),date(2024,3,27),date(2024,3,20)),
+                        ("ok",date(2023,9,30),date(2024,2,28),date(2023,11,10))],filename)
+        finally:engine.dispose()
+
 if __name__=="__main__":unittest.main()

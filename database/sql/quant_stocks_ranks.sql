@@ -13,7 +13,7 @@ WITH prices AS MATERIALIZED (
 ), ids AS (
  SELECT ticker,min(cnpj) AS cnpj FROM scope3_market_internal.asset_identity_links
  WHERE asset_type='stocks' AND identity_status IN ('CANDIDATE','ISIN_MATCH') GROUP BY ticker HAVING count(DISTINCT cnpj)=1
-), closes AS (
+), closes AS MATERIALIZED (
  SELECT i.ticker,m.m,m.d,p.adj,prior.close,prior.liq,i.cnpj
  FROM ids i CROSS JOIN months m JOIN prices p ON p.ticker=i.ticker AND p.d=m.d
  JOIN prices prior ON prior.ticker=i.ticker AND prior.d>=m.m-interval '1 month' AND prior.d<m.m
@@ -23,11 +23,10 @@ WITH prices AS MATERIALIZED (
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
  WHERE dataset='HISTORICAL_FUNDAMENTALS' AND (x->>'reference_date')::date<CAST(:batch_end AS date)
 ), stock_snapshots AS MATERIALIZED (
- -- One snapshot per ranking date; exact month-end wins over legacy day 13.
- -- Pick before filtering VALID, so REVIEW cannot be replaced by older rows.
+ -- Pick snapshots before filtering accounting status; aligned month-end wins.
  SELECT DISTINCT s.batch_id,s.cutoff,(s.payload->>'ranking_date') IS NOT NULL AS aligned
  FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
- WHERE b.kind='stocks' AND (s.payload->>'ranking_date' IS NULL OR s.payload->>'ranking_date'=(s.cutoff+1)::text) AND s.cutoff>=CAST(:batch_start AS date)-interval '1 month' AND s.cutoff<CAST(:batch_end AS date)
+ WHERE b.kind='stocks' AND (s.payload->>'ranking_date' IS NULL OR s.payload->>'ranking_date'=(s.cutoff+1)::text) AND s.cutoff<CAST(:batch_end AS date)
 ), stock_snapshot_dates AS MATERIALIZED (
  SELECT m.d,snap.batch_id,snap.cutoff
  FROM (SELECT DISTINCT d FROM months) m
@@ -38,13 +37,53 @@ WITH prices AS MATERIALIZED (
    LIMIT 1
  ) snap ON true
 ), official_reports AS MATERIALIZED (
- -- The same filing can be present in multiple research snapshots. Collapse identical rows
- -- before joining; keep delivery date/version so point-in-time selection is unchanged.
- SELECT DISTINCT s.batch_id,s.cutoff,s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
- FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
- WHERE b.kind='stocks' AND s.delivery_date<CAST(:batch_end AS date) AND s.reference_date<CAST(:batch_end AS date)
+ -- The current snapshot must exist and be VALID, never fall back from REVIEW/tombstone.
+ SELECT sd.d,s.batch_id,s.cutoff,s.entity,s.reference_date,s.delivery_date,s.version,
+        s.payload->>'accounting_layout' AS layout,s.payload->'documents' AS documents
+ FROM stock_snapshot_dates sd JOIN scope3_market_internal.history_research_rows s
+ ON s.batch_id=sd.batch_id AND s.cutoff=sd.cutoff
+ WHERE s.delivery_date<sd.d AND s.reference_date<sd.d
  AND s.payload->>'accounting_status' = 'VALID'
- AND (s.payload->>'ranking_date' IS NULL OR s.payload->>'ranking_date'=(s.cutoff+1)::text)
+), historical_snapshots AS MATERIALIZED (
+ SELECT DISTINCT ON (date_trunc('month',cutoff)) batch_id,cutoff
+ FROM stock_snapshots
+ ORDER BY date_trunc('month',cutoff),cutoff DESC,aligned DESC,batch_id
+), historical_reports AS MATERIALIZED (
+ SELECT h.batch_id,h.cutoff,h.entity,h.reference_date,h.delivery_date,h.version
+ FROM historical_snapshots hs JOIN scope3_market_internal.history_research_rows h
+ ON h.batch_id=hs.batch_id AND h.cutoff=hs.cutoff
+), lagged_reports AS MATERIALIZED (
+ -- Only the vendor's retrospective 90/45-day lag can trigger fallback.
+ -- Select newest earlier admissible reference/evidence BEFORE testing VALID.
+ SELECT DISTINCT ON (o.d,o.entity) o.d,o.entity,h.batch_id,h.cutoff,h.reference_date,
+        h.delivery_date,h.version,o.documents AS latest_documents
+ FROM official_reports o
+ JOIN historical_reports h ON h.entity=o.entity AND h.cutoff<o.cutoff
+ WHERE o.reference_date>o.d-(CASE WHEN extract(month from o.reference_date)=12 THEN 90 ELSE 45 END)
+ AND h.reference_date<o.reference_date
+ AND h.reference_date<=o.d-(CASE WHEN extract(month from h.reference_date)=12 THEN 90 ELSE 45 END)
+ ORDER BY o.d,o.entity,h.reference_date DESC,h.cutoff DESC,h.version DESC,h.batch_id
+), admissible_reports AS MATERIALIZED (
+ SELECT d,entity,batch_id,cutoff,reference_date,delivery_date,version,layout
+ FROM official_reports
+ WHERE reference_date<=d-(CASE WHEN extract(month from reference_date)=12 THEN 90 ELSE 45 END)
+ UNION ALL
+ SELECT l.d,l.entity,l.batch_id,l.cutoff,l.reference_date,l.delivery_date,l.version,s.payload->>'accounting_layout'
+ FROM lagged_reports l JOIN scope3_market_internal.history_research_rows s
+ ON s.batch_id=l.batch_id AND s.cutoff=l.cutoff AND s.entity=l.entity
+ WHERE s.payload->>'accounting_status' = 'VALID' AND l.delivery_date<l.d
+ -- Require exact CVM document identity in current evidence, including the
+ -- prior-year TTM inputs. Missing or superseded documents fail closed.
+ AND EXISTS (
+   SELECT 1 FROM jsonb_array_elements(s.payload->'documents') old_doc
+   WHERE old_doc->>'reference'=l.reference_date::text AND (old_doc->>'version')::int=l.version
+   AND l.latest_documents @> jsonb_build_array(old_doc)
+ )
+ AND NOT EXISTS (
+   SELECT 1 FROM jsonb_array_elements(s.payload->'documents') old_doc
+   WHERE (old_doc->>'reference')::date>=l.reference_date-interval '1 year'
+   AND NOT coalesce(l.latest_documents @> jsonb_build_array(old_doc),false)
+ )
 ), growth_reports AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
@@ -61,12 +100,22 @@ WITH prices AS MATERIALIZED (
  SELECT e.ticker,date_trunc('month',(x->>'date')::date)::date AS m,(x->>'queda_maximo')::numeric AS drawdown
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'monthly') x WHERE e.dataset='MONTHLY_DRAWDOWN'
  AND (x->>'date')::date>=CAST(:batch_start AS date)-interval '1 month' AND (x->>'date')::date<CAST(:batch_end AS date)
+), selected_references AS MATERIALIZED (
+ -- Bound the joins by signal date and entity before touching retrospective
+ -- vendor arrays; otherwise the 13-month research queries can spill large
+ -- date-only intermediates even with hash joins enabled.
+ SELECT c.*,o.reference_date,latest.reference_date AS latest_ref,o.layout,
+        o.cutoff AS accounting_cutoff,o.delivery_date AS accounting_delivery_date,o.version
+ FROM closes c
+ JOIN official_reports latest ON latest.d=c.d AND latest.entity=c.cnpj
+ JOIN admissible_reports o ON o.d=c.d AND o.entity=c.cnpj
 ), selected AS MATERIALIZED (
- SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout
- FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-(CASE WHEN extract(month from r.ref)=12 THEN 90 ELSE 45 END)
- JOIN stock_snapshot_dates sd ON sd.d=c.d
- JOIN official_reports o ON o.batch_id=sd.batch_id AND o.cutoff=sd.cutoff AND o.entity=c.cnpj AND o.reference_date=r.ref AND o.delivery_date<c.d
- ORDER BY c.ticker,c.m,r.ref DESC,o.delivery_date DESC,o.version DESC
+ SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref
+ FROM selected_references c
+ JOIN reports r ON r.ticker=c.ticker AND r.ref=c.reference_date
+ WHERE EXISTS (SELECT 1 FROM reports latest_vendor
+               WHERE latest_vendor.ticker=c.ticker AND latest_vendor.ref=c.latest_ref)
+ ORDER BY c.ticker,c.m,r.ref DESC,c.accounting_delivery_date DESC,c.version DESC
 ), cash AS MATERIALIZED (
  SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'payments') x

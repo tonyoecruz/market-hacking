@@ -105,13 +105,11 @@ def simulate(market,cdi,start,candidates,sectors,fee,initial_brl,stock_exemption
     (regular quarterly holdings exceed 30 days; earlier marks are indicative).
     """
     h={};basis={};cash_start=None;loss={"stocks":0.,"etf":0.}
-    factors=[];turn=[];decisions=[];ledger=[];paid=0.;started=False;broken=False
+    factors=[];turn=[];decisions=[];ledger=[];paid=0.;started=False
     last_nav=float(initial_brl)
     for i in range(start,len(market)-1):
         row=market[i];nxt=market[i+1];day=_day(row);next_day=_day(nxt)
         scheduled=int(row["month"][5:7]) in PARAMETERS["rebalance_signal_months"]
-        if broken:
-            factors.append(None);turn.append(None);continue
         if not started and not scheduled:
             factors.append(None);turn.append(None);continue
         tx=0.
@@ -119,13 +117,13 @@ def simulate(market,cdi,start,candidates,sectors,fee,initial_brl,stock_exemption
             decision,reason=allocation(market,cdi,i,candidates.get(row["month"],()),sectors)
             if decision is None:
                 decisions.append({"signal_date":row["signal_date"],"execution_date":row["execution_date"],"regime":"Bloqueado","reason":reason})
-                if started:broken=True
+                h={};basis={};cash_start=None;loss={"stocks":0.,"etf":0.};last_nav=float(initial_brl);started=False
                 factors.append(None);turn.append(None);continue
             target=decision["target"]
             # Verify prices only after the target is frozen. Never select replacements at D+1.
             if any(t!=CASH and not positive(row["prices"].get(t)) for t in set(target)|set(h)):
                 decisions.append({"signal_date":row["signal_date"],"execution_date":row["execution_date"],"regime":"Bloqueado","reason":"MISSING_D1_PRICE"})
-                if started:broken=True
+                h={};basis={};cash_start=None;loss={"stocks":0.,"etf":0.};last_nav=float(initial_brl);started=False
                 factors.append(None);turn.append(None);continue
             total=sum(h.values()) if started else float(initial_brl)
             sale=sum(v for t,v in h.items() if t!=CASH)
@@ -144,7 +142,7 @@ def simulate(market,cdi,start,candidates,sectors,fee,initial_brl,stock_exemption
             available=total-sale*fee-ir
             risk_weight=1-target.get(CASH,0.)
             if available<=0:
-                broken=True;factors.append(None);turn.append(None);continue
+                h={};basis={};cash_start=None;loss={"stocks":0.,"etf":0.};last_nav=float(initial_brl);started=False;factors.append(None);turn.append(None);continue
             allocated=available/(1+fee*risk_weight)
             h={t:allocated*w for t,w in target.items() if w>0}
             basis={t:v*(1 if t==CASH else 1+fee) for t,v in h.items()}
@@ -167,14 +165,14 @@ def simulate(market,cdi,start,candidates,sectors,fee,initial_brl,stock_exemption
                 f=float(b)/float(a)
             after[t]=v*f
         if len(after)!=len(h):
-            broken=True;factors.append(None);turn.append(None);continue
+            h={};basis={};cash_start=None;loss={"stocks":0.,"etf":0.};last_nav=float(initial_brl);started=False;factors.append(None);turn.append(None);continue
         h=after
         provision=max(0.,h[CASH]-basis[CASH])*cdi_rate((next_day-cash_start).days) if tax and CASH in h else 0.
         nav=sum(h.values())-provision
         if nav<=0:
-            broken=True;factors.append(None);turn.append(None);continue
+            h={};basis={};cash_start=None;loss={"stocks":0.,"etf":0.};last_nav=float(initial_brl);started=False;factors.append(None);turn.append(None);continue
         factors.append(nav/last_nav);turn.append(tx);last_nav=nav
-    return {"factors":factors,"turn":turn,"decisions":decisions,"ledger":ledger,"ir_brl":round(paid,2)}
+    return {"factors":factors,"turn":turn,"decisions":decisions,"ledger":ledger,"ir_brl":round(paid,2) if factors and all(positive(f) for f in factors) else None}
 
 def comparison(market,cdi,ibov,start,candidates,sectors,fee,initial_brl,stock_exemption):
     from modules.quant_comparison import metrics,line,regime_summary,cdi_after_tax

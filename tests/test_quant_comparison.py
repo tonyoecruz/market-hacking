@@ -332,7 +332,7 @@ class QuantTests(unittest.TestCase):
         self.assertIsNone(empty["coverage"]["net"])
         self.assertTrue(all(p["pct"] is None for p in empty["points"]))
 
-    def test_partial_coverage_stops_at_interior_gap_without_bridging(self):
+    def test_partial_coverage_resumes_after_interior_gap_without_bridging(self):
         rows,market=fixture()
         for i,row in enumerate(market):
             row["valuation_date"]=shift_month(date(2025,1,1),i).isoformat()
@@ -344,21 +344,54 @@ class QuantTests(unittest.TestCase):
         self.assertIsNone(model["metrics"])
         for basis,key in (("net","points"),("gross","gross_points"),("tax","tax_points")):
             c=model["coverage"][basis]
-            self.assertEqual((c["from"],c["to"],c["months"]),("2025-02","2025-04",2))
+            self.assertEqual((c["from"],c["to"],c["months"]),("2025-02","2026-01",10))
+            self.assertEqual([(x["from"],x["to"],x["months"]) for x in c["segments"]],
+                             [("2025-02","2025-04",2),("2025-05","2026-01",8)])
+            self.assertIsNone(c["return_pct"])
+            self.assertIsNone(c["cdi_after_tax_pct"])
             self.assertIsNone(model[key][0]["pct"])
             self.assertEqual(model[key][1]["pct"],0.)
             self.assertIsNotNone(model[key][3]["pct"])
-            self.assertTrue(all(p["pct"] is None for p in model[key][4:]))
-            self.assertEqual(c["cdi_ir_rate_pct"],22.5)
+            self.assertEqual(model[key][4]["pct"],0.)
+            self.assertTrue(model[key][4]["segment_start"])
+            self.assertTrue(all(p["pct"] is not None for p in model[key][4:]))
+            self.assertEqual(c["segments"][0]["cdi_ir_rate_pct"],22.5)
+            self.assertAlmostEqual(c["segments"][1]["cdi_pct"],(1.009**8-1)*100,places=5)
+        # No synthetic carryover of capital or tax basis: restart matches an
+        # independent run on the same interval.
+        ranks={r["month"]:r["picks"] for r in rows if r["model"]=="planilha:magic"}
+        resumed=simulate(ranks,market,1,"retain",.0013)
+        independent=simulate(ranks,market,1,"retain",.0013,4)
+        self.assertEqual(resumed["factors"][4:],independent["factors"])
+        self.assertEqual(tax_simulation(resumed,market,0,"stocks",.0013)["factors"][4:],
+                         tax_simulation(independent,market,4,"stocks",.0013)["factors"])
         # Never turn missing reference data into a flat benchmark.
         market[2]["cdi_factor"]=None
         market[2]["ibov"]=None
         model=next(r for r in evaluate("stocks",rows,market,12,10)["rows"] if r["model"]=="planilha:magic")
-        c=model["coverage"]["net"]
+        c=model["coverage"]["net"]["segments"][0]
         self.assertIsNotNone(c["return_pct"])
         self.assertIsNone(c["cdi_pct"])
         self.assertIsNone(c["cdi_after_tax_pct"])
         self.assertIsNone(c["ibov_pct"])
+
+    def test_defensive_restarts_only_at_next_quarter(self):
+        from modules.quant_dynamic_defensive import CASH
+        market=[]
+        for i in range(12):
+            m=shift_month(date(2025,1,1),i)
+            market.append(dict(month=m.isoformat()[:7],signal_date=m.isoformat(),
+                execution_date=(m+timedelta(days=1)).isoformat(),prices={}))
+        cdi=[1.01]*11;cdi[4]=None
+        decision=dict(target={CASH:1.},regime="Defensivo",covered=10,universe=10)
+        with patch("modules.quant_dynamic_defensive.allocation",return_value=(decision,None)):
+            for tax in (False,True):
+                result=defensive_simulate(market,cdi,0,{}, {},.0013,10000.,tax=tax)
+                self.assertTrue(all(x is None for x in result["factors"][4:5]))
+                self.assertIsNotNone(result["factors"][5])  # June scheduled signal
+                independent=defensive_simulate(market,cdi,5,{}, {},.0013,10000.,tax=tax)
+                self.assertEqual(result["factors"][5:],independent["factors"])
+                self.assertIsNone(result["ir_brl"])
 
     def test_stock_rank_windows_and_batches(self):
         end=date(2026,12,1)
