@@ -376,6 +376,11 @@ class QuantTests(unittest.TestCase):
         proxy=list(stock_rank_batches(end,12,"proxy"))
         self.assertEqual(proxy[0]["batch_start"],date(2025,5,1))
 
+    def test_stock_rank_official_reports_require_valid_accounting(self):
+        sql=(ROOT/"quant_stocks_ranks.sql").read_text()
+        official_reports=sql.split("official_reports AS MATERIALIZED (",1)[1].split("), growth_reports",1)[0]
+        self.assertIn("AND s.payload->>'accounting_status' = 'VALID'",official_reports)
+
     def test_stock_rank_batches_bind_dates_and_collect_results_once(self):
         sql=(ROOT/"quant_stocks_ranks.sql").read_text()
         self.assertNotIn("interval '13 months'",sql)
