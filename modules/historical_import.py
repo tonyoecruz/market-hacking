@@ -91,7 +91,7 @@ def batch_exists(engine,batch_id):
     with engine.connect() as c:
         return c.execute(text("SELECT 1 FROM scope3_market_internal.history_research_batches WHERE batch_id=:id"),{"id":batch_id}).scalar() is not None
 
-def persist(engine,batch_id,kind,source,rows,src,*,projected_growth_bytes=0,strict_replay=False):
+def persist(engine,batch_id,kind,source,rows,src,*,projected_growth_bytes=0,strict_replay=False,reject_overlapping_rankings=False):
     if not 0<len(rows)<=MAX_ROWS:raise ValueError("History row limit")
     if len({(r["cutoff"],r["entity"]) for r in rows})!=len(rows):raise ValueError("Duplicate history identity")
     if sum(len(canonical(rows[i:i+500]).encode()) for i in range(0,len(rows),500))>MAX_PAYLOAD:raise ValueError("History byte limit")
@@ -107,6 +107,17 @@ def persist(engine,batch_id,kind,source,rows,src,*,projected_growth_bytes=0,stri
                 if tuple(existing)!=(kind,source,src,len(rows)) or actual!=len(rows):
                     raise ValueError("Existing batch differs; review without overwrite")
             return "EXISTS"
+        if reject_overlapping_rankings:
+            dates=sorted({r["payload"]["ranking_date"] for r in rows})
+            overlap=c.execute(text("""SELECT EXISTS(
+                SELECT 1 FROM scope3_market_internal.history_research_rows s
+                JOIN scope3_market_internal.history_research_batches b USING(batch_id)
+                WHERE b.kind='stocks' AND s.payload->>'ranking_date'=(s.cutoff+1)::text
+                AND s.payload->>'ranking_date' IN (
+                    SELECT jsonb_array_elements_text(CAST(:dates AS jsonb))))"""),
+                {"dates":canonical(dates)}).scalar()
+            if overlap:
+                raise ValueError("Aligned ranking already exists; regenerate dry-run")
         limit=MAX_DB_BYTES-10_000_000 if strict_replay else MAX_DB_BYTES
         if projected_growth_bytes<0 or c.execute(text("SELECT pg_database_size(current_database())")).scalar()+projected_growth_bytes>limit:
             raise ValueError("Database storage guard")

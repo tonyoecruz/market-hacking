@@ -81,73 +81,89 @@ def main():
            "valid_parent_profit_and_equity":sum(v["net_income_status"]=="VALID" and v["balance_status"]=="VALID" and v.get("parent_equity") is not None and v.get("parent_net_income_ttm") is not None for v in records.values())}
         print("STOCK_HISTORY_SNAPSHOT",json.dumps(r),flush=True)
 # Backfill is explicitly opt-in. The original no-argument audit remains read-only.
-# Frozen month-end dates actually delivered by the IBOV benchmark used by
-# quant_stocks_ranks.sql; read from Supabase on 2026-12-21 (not estimated).
-# SQL requires delivery_date < ranking date, so allow receipts through the
-# previous calendar day; the trading/execution dates remain engine-owned.
-BENCHMARK_SOURCE_SHA256 = "1a0750b45f477c4d60e6f3380140f4a9009123322b810674682fc94abba62e7d"
-RANKING_DATES = tuple(date.fromisoformat(d) for d in """
-2023-04-28 2023-05-31 2023-06-30 2023-07-31 2023-08-31 2023-09-29
-2023-10-31 2023-11-30 2023-12-28
-2024-01-31 2024-02-29 2024-03-28 2024-04-30 2024-05-31 2024-06-28
-2024-07-31 2024-08-30 2024-09-30 2024-10-31 2024-11-29 2024-12-30
-2025-01-31 2025-02-28 2025-03-31 2025-04-30 2025-05-30 2025-06-30
-2025-07-31 2025-08-29 2025-09-30 2025-10-31
-""".split())
+# New aligned snapshots are append-only. Historic v1 batches remain unchanged.
+# A month closes in Sao Paulo; the IBOV evidence must have been fetched after it.
+class CalendarCoverageError(ValueError):
+    pass
 
-def quarter_cutoffs(quarter):
+class AccountingCoverageError(ValueError):
+    pass
+
+class OverlappingRankingError(ValueError):
+    pass
+
+def closed_months(period, today=None):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from re import fullmatch
+    today = today or datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    if not fullmatch(r"[0-9]{4}-(?:Q[1-4]|0[1-9]|1[0-2])", period):
+        raise CalendarCoverageError("Expected YYYY-MM or YYYY-Qn")
+    year = int(period[:4])
+    if year < 2003:
+        raise CalendarCoverageError("DFP/ITR archive coverage not supported")
+    first = (int(period[-1])-1)*3+1 if "-Q" in period else int(period[-2:])
+    months = [date(year,m,1) for m in range(first,first+(3 if "-Q" in period else 1))]
+    if months[-1] >= today.replace(day=1):
+        raise CalendarCoverageError("Period is not closed")
+    return months
+
+def last_closed_month(today=None):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    today = today or datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    return (today.replace(day=1)-timedelta(days=1)).strftime("%Y-%m")
+
+def next_month(month):
+    return date(month.year+(month.month==12),month.month%12+1,1)
+
+def requested_periods(period, through_month=None, today=None):
+    if not through_month:
+        closed_months(period,today)
+        return [period]
+    start = closed_months(period,today)
+    end = closed_months(through_month,today)
+    if len(start)!=1 or len(end)!=1 or start[0]>end[0]:
+        raise CalendarCoverageError("Dry-run range requires ordered closed months")
+    months=[]
+    m=start[0]
+    while m<=end[0]:
+        months.append(m.strftime("%Y-%m"))
+        m=next_month(m)
+        if len(months)>24:
+            raise CalendarCoverageError("Dry-run range limited to 24 months per run")
+    return months
+
+def resolve_calendar(period, evidence, today=None):
     from datetime import timedelta
     from re import fullmatch
-    if not fullmatch(r"20(23|24|25)-Q[1-4]", quarter):
-        raise ValueError("Invalid quarter")
-    year, q = int(quarter[:4]), int(quarter[-1])
-    dates = [d-timedelta(days=1) for d in RANKING_DATES
-             if d.year == year and (d.month-1)//3+1 == q]
-    if not dates:
-        raise ValueError("Quarter outside backfill window")
-    return dates
+    from zoneinfo import ZoneInfo
+    months=closed_months(period,today)
+    resolved={}
+    for month in months:
+        end=next_month(month)
+        items=[r for r in evidence if month<=r["ranking_date"]<end]
+        if len(items)!=1:
+            raise CalendarCoverageError("Missing or duplicate IBOV monthly date")
+        r=items[0]
+        rank=r["ranking_date"]
+        fetched=r["fetched_at"]
+        if (rank.weekday()>4 or (end-rank).days>7 or
+            fetched is None or fetched.astimezone(ZoneInfo("America/Sao_Paulo")).date()<end or
+            not fullmatch(r"[0-9a-f]{64}",r["source_digest"] or "")):
+            raise CalendarCoverageError("Incomplete or invalid IBOV monthly evidence")
+        resolved[rank-timedelta(days=1)]=r["source_digest"]
+    return resolved
 
-def quarter_sources(quarter):
-    year = quarter_cutoffs(quarter)[0].year
-    # Include the previous year's ITRs and two annual bases: a March/April
-    # cutoff may still depend on last year's ITR and its preceding DFP.
-    return (("dfp", year-2), ("dfp", year-1), ("dfp", year),
-            ("itr", year-1), ("itr", year))
+def period_sources(year):
+    # Two annual bases and prior/current ITRs; current-year DFP covers
+    # issuers with non-calendar fiscal years. Missing official archives fail closed.
+    return (("dfp",year-2),("dfp",year-1),("dfp",year),("itr",year-1),("itr",year))
 
-def prepare_quarter(quarter):
-    from modules.historical_stock_import import load_documents, accounting_rows
-    from modules.historical_import import canonical, digest
-    cutoffs = quarter_cutoffs(quarter)
-    metas, docs, hashes = load_documents(quarter_sources(quarter))
-    rows, source_digest = accounting_rows(metas, docs, hashes, cutoffs=cutoffs)
-    counts = Counter(row["cutoff"] for row in rows)
-    if set(counts) != {d.isoformat() for d in cutoffs} or min(counts.values()) < 100:
-        raise ValueError("Incomplete quarter coverage; no import")
-    # The exact rendered rows, not only the ZIP hashes, bind approval.
-    from datetime import timedelta
-    for row in rows:
-        row["payload"]["ranking_date"] = (date.fromisoformat(row["cutoff"])+timedelta(days=1)).isoformat()
-        row["payload"]["benchmark_source_sha256"] = BENCHMARK_SOURCE_SHA256
-    raw = canonical(rows).encode()
-    row_digest = digest(raw)
-    estimate = max(2200 * len(rows), 2 * len(raw))
-    plan = {"quarter": quarter, "batch_id": "cvm_stock_backfill_" + quarter.lower() + "_v1",
-            "cutoffs": dict(sorted(counts.items())), "rows": len(rows),
-            "valid_accounting": sum(r["payload"]["accounting_status"] == "VALID" for r in rows),
-            "source_archive_digests": hashes, "source_digest": source_digest,
-            "benchmark_source_sha256": BENCHMARK_SOURCE_SHA256,
-            "row_sha256": row_digest,
-            "batch_digest": digest(canonical({"archives": source_digest, "rows": row_digest, "benchmark": BENCHMARK_SOURCE_SHA256}).encode()),
-            "estimated_growth_bytes": estimate}
-    return rows, plan
-
-def apply_quarter(rows, plan, approved_digest):
-    if approved_digest != plan["row_sha256"]:
-        raise ValueError("Dry-run digest mismatch; regenerate and review the plan")
+def verified_engine():
     import os
-    from sqlalchemy import create_engine, text
+    from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
-    from modules.historical_import import persist
     value = os.environ.get("CVM_HISTORY_BACKFILL_DATABASE_URL")
     if not value:
         raise ValueError("Dedicated backfill database credential is missing")
@@ -159,47 +175,157 @@ def apply_quarter(rows, plan, approved_digest):
         raise ValueError("Verified TLS PostgreSQL connection required")
     engine = create_engine(url, hide_parameters=True, pool_pre_ping=True,
                            connect_args={"connect_timeout": 10})
+    return engine
+
+def assert_restricted_role(c):
+    from sqlalchemy import text
+    allowed = c.execute(text("""SELECT
+        pg_has_role(current_user,'scope3_cvm_history_backfill','USAGE')
+        AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+        AND NOT has_schema_privilege(current_user,'scope3_market_internal','CREATE')
+        AND NOT has_table_privilege(current_user,'scope3_market_internal.history_research_rows','UPDATE,DELETE,TRUNCATE')
+        AND NOT has_table_privilege(current_user,'scope3_market_internal.history_research_batches','UPDATE,DELETE,TRUNCATE')
+        FROM pg_roles WHERE rolname=current_user""")).scalar()
+    if not allowed:
+        raise ValueError("Dedicated append-only role required")
+    
+
+def read_calendar():
+    from sqlalchemy import text
+    engine=verified_engine()
     try:
-        # Reject a general-purpose admin connection even if its URL is valid.
+        with engine.begin() as c:
+            c.execute(text("SET TRANSACTION READ ONLY"))
+            c.execute(text("SET LOCAL statement_timeout='25s'"))
+            assert_restricted_role(c)
+            evidence=c.execute(text("SELECT ranking_date,source_digest,fetched_at FROM scope3_market_internal.cvm_history_benchmark_calendar")).mappings().all()
+            existing=c.execute(text("""SELECT DISTINCT s.batch_id,s.cutoff
+                FROM scope3_market_internal.history_research_rows s
+                JOIN scope3_market_internal.history_research_batches b USING(batch_id)
+                WHERE b.kind='stocks' AND s.payload->>'ranking_date'=(s.cutoff+1)::text""")).mappings().all()
+            size=c.execute(text("SELECT pg_database_size(current_database())")).scalar()
+        return evidence,existing,size
+    finally:
+        engine.dispose()
+
+def choose_cutoffs(period, calendar, existing):
+    batch_id="cvm_stock_backfill_"+period.lower()+"_v2"
+    own={r["cutoff"] for r in existing if r["batch_id"]==batch_id}
+    others={r["cutoff"] for r in existing if r["batch_id"]!=batch_id}
+    if own:
+        if not own.issubset(calendar) or own & others:
+            raise OverlappingRankingError("Existing aligned batch conflicts; review without overwrite")
+        return batch_id,{d:calendar[d] for d in sorted(own)}
+    # Quarterly recovery fills only missing aligned months, never duplicates a
+    # historic quarterly snapshot or treats a legacy day-13 cutoff as month-end.
+    return batch_id,{d:h for d,h in calendar.items() if d not in others}
+
+def prepare_period(period, evidence, existing, cache=None):
+    from datetime import timedelta
+    from modules.historical_stock_import import load_documents,accounting_rows
+    from modules.historical_import import canonical,digest
+    batch_id,calendar=choose_cutoffs(period,resolve_calendar(period,evidence),existing)
+    if not calendar:
+        return [],{"period":period,"status":"ALREADY_COVERED","batch_id":batch_id}
+    sources=period_sources(next(iter(calendar)).year)
+    if cache is None:
+        cache={}
+    if sources not in cache:
+        cache.clear()
+        cache[sources]=load_documents(sources)
+    metas,docs,hashes=cache[sources]
+    rows,source_digest=accounting_rows(metas,docs,hashes,cutoffs=sorted(calendar))
+    counts=Counter(row["cutoff"] for row in rows)
+    valid=Counter(row["cutoff"] for row in rows if row["payload"]["accounting_status"]=="VALID")
+    if (set(counts)!={d.isoformat() for d in calendar} or min(counts.values())<100
+        or min(valid[d] for d in counts)<100):
+        raise AccountingCoverageError("Incomplete official accounting coverage")
+    for row in rows:
+        cutoff=date.fromisoformat(row["cutoff"])
+        if not date.fromisoformat(row["delivery_date"])<=cutoff:
+            raise AccountingCoverageError("Future accounting receipt")
+        row["payload"]["ranking_date"]=(cutoff+timedelta(days=1)).isoformat()
+        row["payload"]["benchmark_source_sha256"]=calendar[cutoff]
+    raw=canonical(rows).encode()
+    row_digest=digest(raw)
+    estimate=max(2200*len(rows),2*len(raw))
+    benchmark_hashes=sorted(set(calendar.values()))
+    plan={"period":period,"quarter":period,"batch_id":batch_id,"cutoffs":dict(sorted(counts.items())),
+          "rows":len(rows),"valid_accounting":sum(valid.values()),"review":len(rows)-sum(valid.values()),
+          "source_archive_digests":hashes,"source_digest":source_digest,
+          "benchmark_source_sha256":benchmark_hashes[0] if len(benchmark_hashes)==1 else benchmark_hashes,
+          "row_sha256":row_digest,
+          "batch_digest":digest(canonical({"archives":source_digest,"rows":row_digest,"benchmark":benchmark_hashes}).encode()),
+          "estimated_growth_bytes":estimate,
+          "months":[{"ranking_date":(d+timedelta(days=1)).isoformat(),"cutoff":d.isoformat(),
+                     "rows":counts[d.isoformat()],"valid":valid[d.isoformat()],
+                     "review":counts[d.isoformat()]-valid[d.isoformat()]} for d in sorted(calendar)]}
+    return rows,plan
+
+def apply_quarter(rows, plan, approved_digest):
+    if approved_digest != plan["row_sha256"]:
+        raise ValueError("Dry-run digest mismatch; regenerate and review the plan")
+    from modules.historical_import import persist
+    engine=verified_engine()
+    try:
         with engine.connect() as c:
-            allowed = c.execute(text("""SELECT
-                pg_has_role(current_user,'scope3_cvm_history_backfill','USAGE')
-                AND NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
-                AND NOT has_schema_privilege(current_user,'scope3_market_internal','CREATE')
-                AND NOT has_table_privilege(current_user,'scope3_market_internal.history_research_rows','UPDATE,DELETE,TRUNCATE')
-                AND NOT has_table_privilege(current_user,'scope3_market_internal.history_research_batches','UPDATE,DELETE,TRUNCATE')
-                FROM pg_roles WHERE rolname=current_user""")).scalar()
-            if not allowed:
-                raise ValueError("Dedicated append-only role required")
-        result = persist(engine, plan["batch_id"], "stocks",
-            "CVM DFP/ITR official receipt/version/ID_DOC, historical quarterly backfill",
-            rows, plan["batch_digest"], projected_growth_bytes=plan["estimated_growth_bytes"],
-            strict_replay=True)
-        if result not in ("SUCCESS", "EXISTS"):
-            raise RuntimeError("Batch busy; retry the same quarter")
+            assert_restricted_role(c)
+        result=persist(engine,plan["batch_id"],"stocks",
+            "CVM DFP/ITR official receipt/version/ID_DOC, aligned historical backfill",
+            rows,plan["batch_digest"],projected_growth_bytes=plan["estimated_growth_bytes"],
+            strict_replay=True,reject_overlapping_rankings=True)
+        if result not in ("SUCCESS","EXISTS"):
+            raise RuntimeError("Batch busy; retry the same period")
         return result
     finally:
         engine.dispose()
 
+def report(line):
+    import os
+    print(line,flush=True)
+    summary=os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary,"a",encoding="utf-8") as f:
+            f.write("\n```text\n"+line+"\n```\n")
+
 def backfill_cli(argv=None):
     import argparse
-    parser = argparse.ArgumentParser(description="One independent CVM historical quarter")
-    parser.add_argument("--quarter", required=True)
-    parser.add_argument("--mode", choices=("dry-run", "apply"), default="dry-run")
-    parser.add_argument("--expected-digest", default="")
-    args = parser.parse_args(argv)
-    if args.mode == "apply" and not __import__("re").fullmatch(r"[0-9a-f]{64}", args.expected_digest):
-        parser.error("apply requires the approved row_sha256 from dry-run")
+    import re
+    from modules.historical_import import MAX_DB_BYTES
+    parser=argparse.ArgumentParser(description="Closed CVM month or quarter")
+    parser.add_argument("--quarter","--period",dest="period",default="")
+    parser.add_argument("--through-month",default="")
+    parser.add_argument("--mode",choices=("dry-run","apply"),default="dry-run")
+    parser.add_argument("--expected-digest",default="")
+    args=parser.parse_args(argv)
+    if args.mode=="apply" and (args.through_month or not args.period or
+        not re.fullmatch(r"[0-9a-f]{64}",args.expected_digest)):
+        parser.error("apply requires one explicit period and approved row_sha256 from dry-run")
     try:
-        rows, plan = prepare_quarter(args.quarter)
-        print("CVM_BACKFILL_PLAN", json.dumps(plan, sort_keys=True), flush=True)
-        if args.mode == "dry-run":
-            print("CVM_BACKFILL_DRY_RUN database_writes=0", flush=True)
-        else:
-            print("CVM_BACKFILL_RESULT", apply_quarter(rows, plan, args.expected_digest), flush=True)
+        periods=requested_periods(args.period or last_closed_month(),args.through_month)
+        evidence,existing,size=read_calendar()
+        cache={}
+        projected=size
+        for period in periods:
+            rows,plan=prepare_period(period,evidence,existing,cache)
+            if not rows:
+                if args.mode=="apply":
+                    raise OverlappingRankingError("Already covered by another batch")
+                report("CVM_BACKFILL_ALREADY_COVERED "+json.dumps(plan,sort_keys=True))
+                continue
+            growth=plan["estimated_growth_bytes"]
+            already=any(r["batch_id"]==plan["batch_id"] for r in existing)
+            projected+=0 if already else growth
+            if projected>MAX_DB_BYTES-10_000_000:
+                raise ValueError("Database storage guard")
+            report("CVM_BACKFILL_PLAN "+json.dumps(plan,sort_keys=True))
+            if args.mode=="apply":
+                report("CVM_BACKFILL_RESULT "+apply_quarter(rows,plan,args.expected_digest))
+        if args.mode=="dry-run":
+            report("CVM_BACKFILL_DRY_RUN database_writes=0")
     except Exception as exc:
-        # DB driver exceptions may contain URLs or payloads: do not print them.
-        print("CVM_BACKFILL_BLOCKED", type(exc).__name__, flush=True)
+        # Public logs: never emit DB driver exceptions, credentials or payloads.
+        report("CVM_BACKFILL_BLOCKED "+type(exc).__name__)
         return 1
     return 0
 

@@ -1,31 +1,25 @@
-name: CVM official historical backfill (one quarter)
+name: CVM official historical backfill (closed periods)
 on:
+  schedule:
+    - cron: '0 12 3 * *'
   workflow_dispatch:
     inputs:
       quarter:
-        description: "Independent quarter (2023-Q2 includes April warm-up; 2025-Q4 only October)"
+        description: "Closed period YYYY-MM or YYYY-Qn"
         required: true
-        type: choice
-        options:
-          - 2023-Q2
-          - 2023-Q3
-          - 2023-Q4
-          - 2024-Q1
-          - 2024-Q2
-          - 2024-Q3
-          - 2024-Q4
-          - 2025-Q1
-          - 2025-Q2
-          - 2025-Q3
-          - 2025-Q4
+        type: string
+      through_month:
+        description: "Optional last closed month YYYY-MM (dry-run range only)"
+        required: false
+        type: string
       mode:
-        description: "Dry-run reads CVM only; apply writes one reviewed quarter"
+        description: "Dry-run reads official dates/CVM; apply writes one reviewed period"
         type: choice
         options: [dry-run, apply]
         default: dry-run
         required: true
       expected_digest:
-        description: "Required for apply: row_sha256 from successful dry-run of same quarter"
+        description: "Required for apply: row_sha256 from successful dry-run of same period"
         type: string
         required: false
 permissions:
@@ -35,9 +29,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   dry-run:
-    if: inputs.mode == 'dry-run'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.mode == 'dry-run')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
+    environment: cvm-history-backfill
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,14 +40,51 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install requests==2.32.5 sqlalchemy==2.0.59
+      - run: python -m pip install requests==2.32.5 sqlalchemy==2.0.59 psycopg2-binary==2.9.13
       - run: python -m unittest discover -s tests -p test_historical_reconstruction.py
-      - name: Reconstruct exact official filing versions (zero database access)
+      - name: Install official Supabase root CA (verify fingerprint)
+        run: |
+          set -eu
+          ca="$RUNNER_TEMP/supabase-prod-ca-2021.crt"
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 45 --retry 2 \
+            'https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt' -o "$ca"
+          # Supabase CA download linked by the official DB connection docs.
+          # Fail closed if the independently published 2021 root pin changes.
+          fingerprint="$(openssl x509 -in "$ca" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          test "$fingerprint" = '807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa'
+          openssl x509 -in "$ca" -noout -checkend 0 >/dev/null
+          chmod 0644 "$ca"
+          echo SUPABASE_CA_VERIFIED
+      - name: Plan closed period or persist one approved atomic batch
         env:
           QUARTER: ${{ inputs.quarter }}
-        run: python -m scripts.reconstruct_stock_history --quarter "$QUARTER" --mode dry-run
+          THROUGH_MONTH: ${{ inputs.through_month }}
+          BACKFILL_MODE: dry-run
+          APPROVED_DIGEST: ${{ inputs.expected_digest }}
+          CVM_HISTORY_BACKFILL_DATABASE_URL: ${{ secrets.CVM_HISTORY_BACKFILL_DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from sqlalchemy.engine import make_url
+          from scripts.reconstruct_stock_history import backfill_cli
+          key = "CVM_HISTORY_BACKFILL_DATABASE_URL"
+          try:
+              url = make_url(os.environ[key])
+              ca = os.path.join(os.environ["RUNNER_TEMP"], "supabase-prod-ca-2021.crt")
+              # Never weaken TLS or silently accept additional query arguments.
+              if url.query.get("sslmode") != "verify-full" or set(url.query) != {"sslmode", "sslrootcert"} or not os.path.isfile(ca):
+                  raise ValueError("TLS configuration invalid")
+              # Only this process sees the rewritten URL; never echo it or put it in GITHUB_ENV.
+              os.environ[key] = url.set(query={"sslmode": "verify-full", "sslrootcert": ca}).render_as_string(hide_password=False)
+          except Exception:
+              print("CVM_BACKFILL_BLOCKED TLSConfigurationError", flush=True)
+              sys.exit(1)
+          sys.exit(backfill_cli(["--period", os.environ["QUARTER"], "--mode", os.environ["BACKFILL_MODE"],
+                                 "--through-month", os.environ["THROUGH_MONTH"],
+                                 "--expected-digest", os.environ["APPROVED_DIGEST"]]))
+          PY
   apply:
-    if: github.ref == 'refs/heads/main' && inputs.mode == 'apply'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: cvm-history-backfill
@@ -78,9 +110,11 @@ jobs:
           openssl x509 -in "$ca" -noout -checkend 0 >/dev/null
           chmod 0644 "$ca"
           echo SUPABASE_CA_VERIFIED
-      - name: Verify reviewed digest and persist one atomic batch
+      - name: Plan closed period or persist one approved atomic batch
         env:
           QUARTER: ${{ inputs.quarter }}
+          THROUGH_MONTH: ${{ inputs.through_month }}
+          BACKFILL_MODE: apply
           APPROVED_DIGEST: ${{ inputs.expected_digest }}
           CVM_HISTORY_BACKFILL_DATABASE_URL: ${{ secrets.CVM_HISTORY_BACKFILL_DATABASE_URL }}
         run: |
@@ -100,6 +134,7 @@ jobs:
           except Exception:
               print("CVM_BACKFILL_BLOCKED TLSConfigurationError", flush=True)
               sys.exit(1)
-          sys.exit(backfill_cli(["--quarter", os.environ["QUARTER"], "--mode", "apply",
+          sys.exit(backfill_cli(["--period", os.environ["QUARTER"], "--mode", os.environ["BACKFILL_MODE"],
+                                 "--through-month", os.environ["THROUGH_MONTH"],
                                  "--expected-digest", os.environ["APPROVED_DIGEST"]]))
           PY
