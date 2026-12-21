@@ -538,6 +538,201 @@ class QuantTests(unittest.TestCase):
                     self.assertNotIn("SELECT",entry)
                     self.assertIsNone(logs.records[0].exc_info)
 
+    def test_fii_total_return_exempt_income_amortization_and_20pct_ir(self):
+        tickers=[f"F{i:02}11" for i in range(10)]
+        # Scenario 1: Flat cota (100 -> 100 -> 100) + 1% monthly tax-exempt Rendimento, full reset sale.
+        m_rend=[
+            dict(month="2025-01",execution_date="2025-02-03",prices={t:100. for t in tickers},
+                 distributions={t:{"rend_yield":0.01,"amort_yield":0.0} for t in tickers}),
+            dict(month="2025-02",execution_date="2025-03-03",prices={t:100. for t in tickers},
+                 distributions={t:{"rend_yield":0.01,"amort_yield":0.0} for t in tickers}),
+            dict(month="2025-03",execution_date="2025-04-01",prices={t:100. for t in tickers}),
+        ]
+        ranks={m["month"]:tickers for m in m_rend}
+        path_rend=simulate(ranks,m_rend,1,"reset",0.)
+        self.assertAlmostEqual(path_rend["factors"][0],1.01,places=8)
+        self.assertAlmostEqual(path_rend["factors"][1],1.01,places=8)
+        tax_rend=tax_simulation(path_rend,m_rend,0,"fiis",0.,True,100000.)
+        # Rendimento is tax-exempt for PF and increases basis on reinvestment -> 0 IR even on full sale.
+        self.assertEqual(tax_rend["ir_brl"],0.0)
+        self.assertAlmostEqual(tax_rend["return_pct"],(1.01**2-1)*100,places=5)
+        self.assertEqual(tax_rend["ledger"][0]["exempt_income_brl"],1000.0)
+
+        # Scenario 2: +10% price gain + 1% Rendimento, sold at Month 2 even with sales <= R$ 20k and stock_exemption=True.
+        m_gain=[
+            dict(month="2025-01",execution_date="2025-02-03",prices={t:100. for t in tickers},
+                 distributions={t:{"rend_yield":0.01,"amort_yield":0.0} for t in tickers}),
+            dict(month="2025-02",execution_date="2025-03-03",prices={t:110. for t in tickers},
+                 distributions={t:{"rend_yield":0.0,"amort_yield":0.0} for t in tickers}),
+            dict(month="2025-03",execution_date="2025-04-01",prices={t:110. for t in tickers}),
+        ]
+        path_gain=simulate(ranks,m_gain,1,"reset",0.)
+        tax_gain=tax_simulation(path_gain,m_gain,0,"fiis",0.,True,10000.)
+        # Capital gain is R$ 1,000 (20% IR = R$ 200); R$ 100 Rendimento is exempt; no R$ 20k stock exemption!
+        self.assertAlmostEqual(tax_gain["ir_brl"],200.0,places=2)
+        self.assertFalse(tax_gain["ledger"][1]["exempt"])
+        self.assertAlmostEqual(tax_gain["return_pct"],9.0,places=5)
+
+        # Scenario 3: Amortizacao abates cost basis -> selling at unchanged cota (100 -> 100) realizes 20% IR on amortized amount!
+        m_amort=[
+            dict(month="2025-01",execution_date="2025-02-03",prices={t:100. for t in tickers},
+                 distributions={t:{"rend_yield":0.0,"amort_yield":0.05} for t in tickers}),
+            dict(month="2025-02",execution_date="2025-03-03",prices={t:100. for t in tickers},
+                 distributions={t:{"rend_yield":0.0,"amort_yield":0.0} for t in tickers}),
+            dict(month="2025-03",execution_date="2025-04-01",prices={t:100. for t in tickers}),
+        ]
+        path_amort=simulate(ranks,m_amort,1,"reset",0.)
+        tax_amort=tax_simulation(path_amort,m_amort,0,"fiis",0.,False,100000.)
+        self.assertEqual(tax_amort["ledger"][0]["amortization_brl"],5000.0)
+        self.assertAlmostEqual(tax_amort["ir_brl"],1000.0,places=2)
+        self.assertAlmostEqual(tax_amort["return_pct"],4.0,places=5)
+
+        # Scenario 4: Pure return-of-capital amortization where cota drops 5% (100 -> 95) + 5% Amortizacao -> 0 gain, 0 IR.
+        m_amort_neutral=[
+            dict(month="2025-01",execution_date="2025-02-03",prices={t:100. for t in tickers},
+                 distributions={t:{"rend_yield":0.0,"amort_yield":0.05} for t in tickers}),
+            dict(month="2025-02",execution_date="2025-03-03",prices={t:95. for t in tickers},
+                 distributions={t:{"rend_yield":0.0,"amort_yield":0.0} for t in tickers}),
+            dict(month="2025-03",execution_date="2025-04-01",prices={t:95. for t in tickers}),
+        ]
+        path_neutral=simulate(ranks,m_amort_neutral,1,"reset",0.)
+        tax_neutral=tax_simulation(path_neutral,m_amort_neutral,0,"fiis",0.,False,100000.)
+        self.assertAlmostEqual(tax_neutral["ir_brl"],0.0,places=2)
+        self.assertAlmostEqual(tax_neutral["return_pct"],0.0,places=5)
+
+    def test_fii_xfix11_benchmark_and_double_count_guard_end_to_end(self):
+        from modules.quant_execution_evidence import compact, build_market, attach_fii_d1_evidence
+        tickers=[f"F{i:02}11" for i in range(10)]
+        months=[f"2025-{m:02}" for m in range(1,13)]+["2026-01"]+["2026-02"]
+        ibov_prices=[];asset_prices={t:[] for t in tickers};xfix_prices=[];signals=[];rates={}
+        for idx,m in enumerate(months):
+            first_day=f"{m}-02"
+            last_day=f"{m}-28"
+            ibov_prices.extend([{"trade_date":first_day,"close":100+idx,"adjusted_close":100+idx,"traded_amount":1000},
+                                {"trade_date":last_day,"close":100+idx,"adjusted_close":100+idx,"traded_amount":1000}])
+            xfix_prices.extend([{"trade_date":first_day,"close":10*(1.01**idx),"adjusted_close":10*(1.01**idx),"traded_amount":1000},
+                                {"trade_date":last_day,"close":10*(1.01**idx),"adjusted_close":10*(1.01**idx),"traded_amount":1000}])
+            rates[first_day]="0.04";rates[last_day]="0.04"
+            if idx<13:
+                signals.append(last_day)
+            for t in tickers:
+                # F0011 has vendor-adjusted prices changing every month (adj != close): guard must prevent double-counting.
+                adj=100*(1.01**idx) if t=="F0011" else 100.
+                asset_prices[t].extend([{"trade_date":first_day,"close":100.,"adjusted_close":adj,"traded_amount":1000},
+                                        {"trade_date":last_day,"close":100.,"adjusted_close":adj,"traded_amount":1000}])
+        start_d,end_d=date(2025,1,1),date(2026,2,28)
+        cal=compact({"ticker":"IBOV","prices":ibov_prices},"IBOV",start_d,end_d)
+        xfix=compact({"ticker":"XFIX11","prices":xfix_prices},"XFIX11",start_d,end_d)
+        assets={t:compact({"ticker":t,"prices":p},t,start_d,end_d) for t,p in asset_prices.items()}
+        divs={t:{"payments":[{"ex_date":f"{months[idx+1]}-15","value_per_share":"1.00","type":"Rendimento","adjusted":"false"}
+                             for idx in range(12)]} for t in tickers}
+        market=build_market(cal,assets,signals,rates)
+        attach_fii_d1_evidence(market,cal,assets,divs,xfix)
+        self.assertTrue(all(r["distributions"]["F0011"]["double_count_guarded"] for r in market[:-1]))
+        self.assertTrue(all(not r["distributions"]["F0111"]["double_count_guarded"] for r in market[:-1]))
+        rank_rows=[{"model":"bazin_fii","month":m,"eligible":10,"picks":tickers} for m in months[:13]]
+        res=evaluate("fiis",rank_rows,market,12,10,False,100000.,"equal")
+        self.assertEqual([b["model"] for b in res["benchmarks"]],["CDI","IBOV","XFIX11 (proxy IFIX)"])
+        xfix_bm=res["benchmarks"][2]
+        self.assertAlmostEqual(xfix_bm["metrics"]["return_pct"],(1.01**12-1)*100,places=4)
+        bazin=next(r for r in res["rows"] if r["model"]=="bazin_fii")
+        # Both F0011 (1% via adjusted_close, cash guarded) and F0111..F0911 (0% price + 1% unadjusted cash) earn 1%/month gross!
+        self.assertAlmostEqual(bazin["gross"]["return_pct"],(1.01**12-1)*100,places=4)
+
+    def test_fii_selection_qualidade_premium_and_magic_fii_guards(self):
+        import pandas as pd
+        from routes.engines.fiis_engine import apply_fiis_strategy
+        sql=(ROOT/"quant_fiis_ranks.sql").read_text(encoding="utf-8")
+        self.assertIn("multicategoria",sql)
+        self.assertIn("escritórios|escritorios",sql)
+        self.assertIn("residencial",sql)
+        self.assertIn("títulos|titulos",sql)
+        self.assertNotIn("|outros",sql)
+        self.assertIn("liq>500000 AND pvp BETWEEN .45 AND 1.50 AND NOT split_pvp_mismatch",sql)
+        self.assertIn("ORDER BY (dy*sustain) DESC",sql)
+        self.assertIn("h.reference_date>=m.d-interval '270 days'",sql)
+        self.assertIn("FROM property_signals WHERE liq>500000 AND vacancy<.10 AND pvp<1.20 AND property_count>3",sql)
+        # Ensure stock ranking SQL and VALID accounting guard were untouched.
+        stock_sql=(ROOT/"quant_stocks_ranks.sql").read_text(encoding="utf-8")
+        self.assertIn("AND s.payload->>'accounting_status' = 'VALID'",stock_sql)
+
+        # Qualidade Premium accepts Multicategoria / Escritórios / Residencial brick FIIs with >500k liquidity,
+        # rejects <=500k liquidity and Papel/Recebíveis/Outros.
+        rows=[]
+        segs=["Multicategoria","Escritórios","Residencial","Logística","Shoppings",
+              "Lajes Corporativas","Híbrido","Hospital","Multicategoria","Escritórios",
+              "Outros","Títulos e Val. Mob.","Recebíveis Imobiliários","Multicategoria - CRI","Logística"]
+        for i,seg in enumerate(segs):
+            liq=400_000. if i==14 else 750_000. if i in (8,9) else 1_500_000.
+            rows.append(dict(ticker=f"QP{i:02}11",price=100.,dy=.09,pvp=.95,
+                             liquidezmediadiaria=liq,vacancia=.04,qtd_imoveis=5,segmento=seg))
+        df_qp=pd.DataFrame(rows)
+        ranked_qp,_,_=apply_fiis_strategy(df_qp,"qualidade_premium")
+        self.assertEqual(len(ranked_qp),10)
+        self.assertTrue({"QP0811","QP0911"}.issubset(set(ranked_qp.ticker)))
+        self.assertFalse(set(ranked_qp.ticker)&{"QP1011","QP1111","QP1211","QP1311","QP1411"})
+
+        # Magic FII blocks low liquidity (<=500k), split-distorted P/VP, and ranks sustainable DY above yield traps.
+        df_magic=pd.DataFrame([
+            dict(ticker="SUST11",price=90.,vpa=100.,pvp=0.90,dy=0.11,liquidezmediadiaria=1_000_000.),
+            dict(ticker="TRAP11",price=90.,vpa=100.,pvp=0.90,dy=0.25,liquidezmediadiaria=1_000_000.),
+            dict(ticker="ILLQ11",price=80.,vpa=100.,pvp=0.80,dy=0.12,liquidezmediadiaria=250_000.),
+            dict(ticker="SPLT11",price=10.,vpa=100.,pvp=0.10,dy=0.12,liquidezmediadiaria=2_000_000.),
+            dict(ticker="STALE11",price=10.,vpa=100.,pvp=0.85,dy=0.12,liquidezmediadiaria=2_000_000.),
+        ])
+        ranked_magic,_,_=apply_fiis_strategy(df_magic,"magic_fii")
+        self.assertEqual(ranked_magic.ticker.tolist(),["SUST11","TRAP11"])
+
+    def test_fii_d1_load_fetches_xfix11_and_dividends_without_touching_stocks(self):
+        from modules.quant_execution_evidence import compact
+        tickers=[f"F{i:02}11" for i in range(10)]
+        months=[f"2025-{m:02}" for m in range(1,13)]+["2026-01"]+["2026-02"]
+        def make_hist(t,step):
+            pts=[]
+            for idx,m in enumerate(months):
+                v=step(idx)
+                pts.extend([{"trade_date":f"{m}-02","close":v,"adjusted_close":v,"traded_amount":1000},
+                            {"trade_date":f"{m}-28","close":v,"adjusted_close":v,"traded_amount":1000}])
+            return compact({"ticker":t,"prices":pts},t,date(2025,1,1),date(2026,2,28))
+        cal=make_hist("IBOV",lambda i:100+i)
+        xfix=make_hist("XFIX11",lambda i:10*(1.01**i))
+        assets={t:make_hist(t,lambda i:100.) for t in tickers}
+        divs={t:{"payments":[{"ex_date":f"{months[i+1]}-15","value_per_share":"1.00","type":"Rendimento","adjusted":"false"} for i in range(12)]} for t in tickers}
+        ranks=[{"model":"bazin_fii","month":m,"eligible":10,"picks":tickers} for m in months[:13]]
+        benchmark={"monthly":[{"date":f"{m}-28"} for m in months[:13]]}
+        rates=[]
+        for m in months:
+            rates.extend([(f"{m}-02","0.04"),(f"{m}-28","0.04")])
+        conn=Mock();engine=Mock()
+        engine.begin.return_value.__enter__=Mock(return_value=conn)
+        engine.begin.return_value.__exit__=Mock(return_value=False)
+        def execute(statement,params=None):
+            sql=str(statement);res=Mock()
+            if "quant_fiis_ranks" in sql or "WITH prices AS (" in sql:
+                res.mappings.return_value.all.return_value=ranks
+            elif "dataset='EXECUTION_SESSIONS'" in sql:
+                self.assertIn("XFIX11",params["tickers"])
+                res.all.return_value=[("IBOV",cal),("XFIX11",xfix),*assets.items()]
+            elif "dataset='MONTHLY_BENCHMARK'" in sql:
+                res.scalar.return_value=benchmark
+            elif "financial_reference_rates" in sql:
+                res.all.return_value=rates
+            elif "dataset='DIVIDENDS'" in sql:
+                self.assertEqual(params,{"tickers":sorted(tickers)})
+                res.all.return_value=list(divs.items())
+            else:
+                res.mappings.return_value.all.return_value=[]
+            return res
+        conn.execute.side_effect=execute
+        with patch("modules.quant_provenance.evidence_manifest",return_value={}):
+            out=load(engine,"fiis",12,10,execution_mode="d1")
+        self.assertEqual(out["status"],"EXPLORATORY_ONLY")
+        self.assertEqual([b["model"] for b in out["benchmarks"]],["CDI","IBOV","XFIX11 (proxy IFIX)"])
+        bazin=next(r for r in out["rows"] if r["model"]=="bazin_fii")
+        self.assertEqual(bazin["complete_months"],12)
+        self.assertGreater(bazin["tax"]["return_pct"],10.)
+        self.assertEqual(bazin["tax"]["ir_brl"],0.0)
+
 if __name__=="__main__":unittest.main()
 
 

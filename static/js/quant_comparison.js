@@ -4,7 +4,7 @@ document.addEventListener("DOMContentLoaded",()=>{
  const host=document.createElement("div");out.before(host);
  const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
  const fmt=(v,s="%")=>v==null||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString("pt-BR",{maximumFractionDigits:2,minimumFractionDigits:2})+s;
- const labels={ia_dynamic_defensive:"SCOPE3 IA Dynamic Defensive","planilha:magic":"Magic Formula (planilha; Greenblatt consolidado)","teorico:greenblatt":"Greenblatt (teórico; não financeiro)",estrategia_ia:"Estratégia IA (walk-forward)",estrategia_ia_legado:"Estratégia IA original",bazin_fii:"Bazin FII",magic_fii:"Magic Formula FII",desconto_patrimonial:"Desconto Patrimonial",qualidade_premium:"Qualidade Premium",renda_constante:"Renda Constante",IBOV:"Ibovespa (IBOV)",CDI:"CDI"};
+ const labels={ia_dynamic_defensive:"SCOPE3 IA Dynamic Defensive","planilha:magic":"Magic Formula (planilha; Greenblatt consolidado)","teorico:greenblatt":"Greenblatt (teórico; não financeiro)",estrategia_ia:"Estratégia IA (walk-forward)",estrategia_ia_legado:"Estratégia IA original",bazin_fii:"Bazin FII",magic_fii:"Magic Formula FII",desconto_patrimonial:"Desconto Patrimonial",qualidade_premium:"Qualidade Premium",renda_constante:"Renda Constante",IBOV:"Ibovespa (IBOV)",CDI:"CDI",XFIX11:"XFIX11 (proxy IFIX)","XFIX11 (proxy IFIX)":"XFIX11 (proxy IFIX)"};
  const name=k=>labels[k]||k.replaceAll("_"," ").replace(":"," — ");
  const controls=el("div",null,"flex flex-wrap items-center gap-2 my-3");
  const select=(options)=>{const s=el("select",null,"bg-gray-900 text-white border border-gray-600 rounded p-2");for(const [v,l] of options){const o=el("option",l);o.value=v;s.append(o);}return s;};
@@ -34,16 +34,17 @@ document.addEventListener("DOMContentLoaded",()=>{
   body.replaceChildren();if(!data)return;
   if(data.status==="INSUFFICIENT_DATA"){body.append(el("p","Janela indisponível nesta categoria: "+data.available_months+" meses de rankings reconstruíveis. "+(data.reason||""),"text-yellow-300"));return;}
   const gross=basis.value==="gross",taxed=basis.value==="tax",cdi=data.benchmarks.find(r=>r.model==="CDI"),ibov=data.benchmarks.find(r=>r.model==="IBOV");
+  const benchModels=new Set((data.benchmarks||[]).map(r=>r.model)),isBench=r=>benchModels.has(r.model);
   const cdiLabel=taxed?"CDI líquido de IR":"CDI bruto",displayName=k=>k==="CDI"?cdiLabel:name(k);
-  const metric=r=>r.model==="CDI"?(taxed?r.after_tax?.metrics:r.metrics):r.model==="IBOV"?r.metrics:taxed?r.tax_metrics:gross?r.gross:r.metrics;
-  const selectedReturn=r=>taxed&&!["CDI","IBOV"].includes(r.model)?r.tax?.return_pct:metric(r)?.return_pct;
+  const metric=r=>r.model==="CDI"?(taxed?r.after_tax?.metrics:r.metrics):isBench(r)?r.metrics:taxed?r.tax_metrics:gross?r.gross:r.metrics;
+  const selectedReturn=r=>taxed&&!isBench(r)?r.tax?.return_pct:metric(r)?.return_pct;
   const benchmarkCdi=metric(cdi||{})?.return_pct,benchmarkIbov=ibov?.metrics?.return_pct;
   const coverage=(r,key=basis.value)=>r.coverage?.[key]??null;
   const isFull=(r,key=basis.value)=>coverage(r,key)?.months===data.months;
   const coverageLabel=(r,key=basis.value)=>{const c=coverage(r,key);return c?c.months+"/"+data.months+" meses: "+(c.segments?c.segments.length+" segmentos ("+c.from+" a "+c.to+")":c.from+" a "+c.to):"0/"+data.months+" meses — sem cobertura";};
   const fullCell=(r,key,value,suffix="%")=>isFull(r,key)?fmt(value,suffix):coverage(r,key)?"N/A — cobertura parcial":"N/A — sem cobertura";
-  const legendName=r=>["CDI","IBOV"].includes(r.model)?displayName(r.model):displayName(r.model)+" ("+coverageLabel(r)+")";
-  const points=r=>r.model==="CDI"?(taxed?r.after_tax?.points:r.points):r.model==="IBOV"?r.points:taxed?r.tax_points:gross?r.gross_points:r.points;
+  const legendName=r=>isBench(r)?displayName(r.model):displayName(r.model)+" ("+coverageLabel(r)+")";
+  const points=r=>r.model==="CDI"?(taxed?r.after_tax?.points:r.points):isBench(r)?r.points:taxed?r.tax_points:gross?r.gross_points:r.points;
   const rows=[...data.rows].sort((a,b)=>(metric(b)?.sharpe??-Infinity)-(metric(a)?.sharpe??-Infinity)||a.model.localeCompare(b.model));
   body.append(el("h3","Comparativo quantitativo | "+data.window[0]+" — "+data.window.at(-1),"text-lg font-semibold text-white"));
   body.append(el("p",(data.execution_mode==="d1"?"Execução simulada em D+1; calendário e preços ainda não certificados independentemente. ":"Pesquisa experimental no fechamento mensal. ")+"Nenhuma homologação de retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco. Em ETFs, a janela de 36 meses cobre o Sharpe, não todos os modelos.","text-sm text-yellow-300 my-2"));
@@ -52,8 +53,8 @@ document.addEventListener("DOMContentLoaded",()=>{
   body.append(el("p","Cada segmento parcial começa em 0% com capital independente; lacunas não têm retornos nem ligação entre segmentos. Compare somente com as referências da mesma subjanela.","text-sm text-yellow-300 my-2"));
   const graph=el("div",null,"border border-gray-700 rounded p-3 overflow-x-auto");
   body.append(graph);
-  const all=[...rows,...data.benchmarks],series=all.map((r,i)=>({r,c:r.model==="CDI"?"#f3f4f6":r.model==="IBOV"?"#94a3b8":r.model==="estrategia_ia"?"#00e676":colors[i%colors.length],points:points(r)}));
-  const hasSeries=s=>["CDI","IBOV"].includes(s.r.model)?s.points?.some(p=>p.pct!=null):!!coverage(s.r);
+  const all=[...rows,...data.benchmarks],series=all.map((r,i)=>({r,c:r.model==="CDI"?"#f3f4f6":r.model==="IBOV"?"#94a3b8":isBench(r)?"#38bdf8":r.model==="estrategia_ia"?"#00e676":colors[i%colors.length],points:points(r)}));
+  const hasSeries=s=>isBench(s.r)?s.points?.some(p=>p.pct!=null):!!coverage(s.r);
   const shown=new Set(series.filter(hasSeries).map(s=>s.r.model));
   const legend=el("div",null,"flex flex-wrap gap-3 text-xs mb-2");graph.append(legend);
   const plot=el("div");graph.append(plot);
@@ -66,7 +67,7 @@ document.addEventListener("DOMContentLoaded",()=>{
    const g=svg("svg",{viewBox:"0 0 "+w+" "+h,width:"100%",role:"img","aria-label":"Retornos acumulados em percentual"});g.style.minWidth="560px";
    for(let i=0;i<=5;i++){const v=lo+(hi-lo)*i/5,y=yy(v);g.append(svg("line",{x1:l,x2:r,y1:y,y2:y,stroke:"#374151"}));const lab=svg("text",{x:l-5,y:y+4,fill:"#9ca3af","font-size":11,"text-anchor":"end"});lab.textContent=v.toFixed(1)+"%";g.append(lab);}
    data.window.forEach((m,i)=>{if(i%Math.ceil(data.window.length/13)&&i!==data.window.length-1)return;const a=svg("text",{x:xx(i),y:b+20,fill:"#9ca3af","font-size":10,"text-anchor":"middle"});a.textContent=m;g.append(a);});
-   for(const s of list){let d="",started=false;for(let i=0;i<data.window.length;i++){const v=s.points?.[i]?.pct;if(s.points?.[i]?.segment_start)started=false;if(v==null||!Number.isFinite(Number(v))){started=false;continue;}d+=(started?" L":" M")+xx(i)+" "+yy(Number(v));started=true;}const p=svg("path",{d,fill:"none",stroke:s.c,"stroke-width":["CDI","IBOV","estrategia_ia"].includes(s.r.model)||chosen===s.r.model?3:1.6,"stroke-dasharray":["CDI","IBOV"].includes(s.r.model)?"6 4":""});p.style.cursor="pointer";p.addEventListener("click",()=>inspect(s.r));g.append(p);for(let i=0;i<data.window.length;i++){const v=s.points?.[i]?.pct;if(v==null)continue;const dot=svg("circle",{cx:xx(i),cy:yy(v),r:2,fill:s.c});const title=svg("title",{});title.textContent=legendName(s.r)+" | "+data.window[i]+" | "+fmt(v);dot.append(title);dot.addEventListener("click",()=>inspect(s.r));g.append(dot);}}
+   for(const s of list){let d="",started=false;for(let i=0;i<data.window.length;i++){const v=s.points?.[i]?.pct;if(s.points?.[i]?.segment_start)started=false;if(v==null||!Number.isFinite(Number(v))){started=false;continue;}d+=(started?" L":" M")+xx(i)+" "+yy(Number(v));started=true;}const p=svg("path",{d,fill:"none",stroke:s.c,"stroke-width":isBench(s.r)||s.r.model==="estrategia_ia"||chosen===s.r.model?3:1.6,"stroke-dasharray":isBench(s.r)?"6 4":""});p.style.cursor="pointer";p.addEventListener("click",()=>inspect(s.r));g.append(p);for(let i=0;i<data.window.length;i++){const v=s.points?.[i]?.pct;if(v==null)continue;const dot=svg("circle",{cx:xx(i),cy:yy(v),r:2,fill:s.c});const title=svg("title",{});title.textContent=legendName(s.r)+" | "+data.window[i]+" | "+fmt(v);dot.append(title);dot.addEventListener("click",()=>inspect(s.r));g.append(dot);}}
    plot.append(g);
   }
   for(const s of series){const label=el("label",null,"flex items-center gap-1"),ck=el("input");ck.type="checkbox";ck.checked=shown.has(s.r.model);ck.disabled=!hasSeries(s);ck.addEventListener("change",()=>{if(ck.checked)shown.add(s.r.model);else shown.delete(s.r.model);draw();});const txt=el("span",legendName(s.r));txt.style.color=s.c;label.append(ck,txt);legend.append(label);}
@@ -85,7 +86,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   body.append(detail);
   function inspect(r){
    chosen=r.model;detail.replaceChildren();detail.append(el("h4","Raio-X | "+displayName(r.model),"text-lg font-bold text-white"));
-   if(["CDI","IBOV"].includes(r.model)){detail.append(el("p","Referência: "+fmt(metric(r)?.return_pct)));return;}
+   if(isBench(r)){detail.append(el("p","Referência: "+fmt(metric(r)?.return_pct)));return;}
    for(const [k,label] of [["lookahead","Look-ahead"],["survivorship","Survivorship"],["execution","Execução D+1"],["total_return","Retorno total"]])detail.append(el("p",label+": "+(k==="lookahead"?"ATENÇÃO — a Bolsai não versiona os indicadores conforme a publicação original da CVM (ITR/DFP); revisões posteriores podem contaminar o histórico. As datas de entrega e defasagens não eliminam esse viés.":data.audit[k]),"text-yellow-300 text-sm mt-2"));
    const m=metric(r),n=r.metrics;
    if(data.execution_dates?.length)detail.append(table(["Sinal","Execução / avaliação D+1","Ativos com preço exato"],data.execution_dates.map(a=>[a.signal_date,a.execution_date,String(a.covered_prices)])));
