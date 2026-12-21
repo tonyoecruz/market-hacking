@@ -26,21 +26,59 @@ class ReconstructionTests(unittest.TestCase):
         records,blocked=available_records({},x)
         self.assertEqual(records,{});self.assertEqual(blocked,1)
 class BackfillQuarterTests(unittest.TestCase):
-    def test_all_quarters_exactly_once_and_annual_ttm_base(self):
-        from scripts.reconstruct_stock_history import quarter_cutoffs, quarter_sources
-        cutoffs=[]
-        for year in (2023,2024,2025):
-            for q in range(2 if year==2023 else 1,5):
-                quarter=f"{year}-Q{q}"
-                cutoffs.extend(quarter_cutoffs(quarter))
-                self.assertIn(("dfp",year-2),quarter_sources(quarter))
-                self.assertIn(("itr",year-1),quarter_sources(quarter))
-        self.assertEqual(len(cutoffs),31)
-        self.assertEqual(len(set(cutoffs)),31)
-        self.assertEqual(cutoffs[0],date(2023,4,27))
-        self.assertEqual(cutoffs[-1],date(2025,10,30))
-        for invalid in ("2023-Q1","2026-Q1","2025-Q5","all"):
-            with self.assertRaises(ValueError):quarter_cutoffs(invalid)
+    def test_dynamic_dates_and_exact_cutoff(self):
+        from datetime import datetime,timezone
+        from scripts.reconstruct_stock_history import closed_months,resolve_calendar,period_sources,requested_periods
+        today=date(2031,4,3)
+        self.assertEqual(closed_months("2031-Q1",today),[date(2031,1,1),date(2031,2,1),date(2031,3,1)])
+        self.assertEqual(closed_months("2031-03",today),[date(2031,3,1)])
+        self.assertEqual(requested_periods("2030-11","2031-03",today),["2030-11","2030-12","2031-01","2031-02","2031-03"])
+        self.assertIn(("dfp",2029),period_sources(2031))
+        evidence=[dict(ranking_date=date(2031,3,31),source_digest="a"*64,fetched_at=datetime(2031,4,2,tzinfo=timezone.utc))]
+        self.assertEqual(resolve_calendar("2031-03",evidence,today),{date(2031,3,30):"a"*64})
+        for invalid in ("2031-Q2","2031-04","2025-Q5","all"):
+            with self.assertRaises(ValueError):closed_months(invalid,today)
+        for wrong in ([],evidence*2,[{**evidence[0],"fetched_at":datetime(2031,3,30,tzinfo=timezone.utc)}]):
+            with self.assertRaises(ValueError):resolve_calendar("2031-03",wrong,today)
+
+    def test_quarter_recovery_and_idempotence(self):
+        from scripts.reconstruct_stock_history import choose_cutoffs
+        oct,nov,dec=date(2025,10,30),date(2025,11,27),date(2025,12,29)
+        dates={oct:"a"*64,nov:"a"*64,dec:"a"*64}
+        old=[dict(batch_id="cvm_stock_backfill_2025-q4_v1",cutoff=oct)]
+        batch,missing=choose_cutoffs("2025-Q4",dates,old)
+        self.assertEqual(set(missing),{nov,dec})
+        self.assertTrue(batch.endswith("_v2"))
+        own=old+[dict(batch_id=batch,cutoff=d) for d in (nov,dec)]
+        self.assertEqual(choose_cutoffs("2025-Q4",dates,own),(batch,missing))
+        self.assertEqual(choose_cutoffs("2025-11",{nov:"a"*64},own)[1],{})
+
+    def test_snapshot_selection_precedes_valid_filter(self):
+        from pathlib import Path
+        import sqlite3
+        for file in ("quant_stocks_ranks.sql","ai_v3_hybrid.sql","stock_research_comparison.sql"):
+            sql=(Path("database/sql")/file).read_text()
+            prefix="st_" if file=="ai_v3_hybrid.sql" else ""
+            snapshots=sql.split(prefix+"stock_snapshot_dates AS MATERIALIZED (",1)[1].split("), "+prefix+"official_reports",1)[0]
+            self.assertIn("cutoff<m.d",snapshots)
+            self.assertIn("cutoff>=date_trunc('month',m.d)::date",snapshots)
+            self.assertIn("ORDER BY cutoff DESC,aligned DESC,batch_id",snapshots)
+            self.assertNotIn("accounting_status",snapshots)
+            self.assertIn("o.batch_id=sd.batch_id AND o.cutoff=sd.cutoff",sql)
+            self.assertIn("s.payload->>'accounting_status' = 'VALID'",sql)
+        # Simulate one month: aligned REVIEW wins selection over legacy VALID;
+        # filtering afterwards must not resurrect the day-13 row.
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE snapshots(batch_id,cutoff,aligned,accounting_status)")
+        db.executemany("INSERT INTO snapshots VALUES (?,?,?,?)",[
+            ("legacy","2026-11-13",0,"VALID"),("aligned","2026-11-29",1,"REVIEW"),
+            ("future","2026-11-30",1,"VALID"),("older","2026-10-30",1,"VALID")])
+        query="""SELECT * FROM (SELECT * FROM snapshots WHERE cutoff<'2026-11-30' AND cutoff>='2026-11-01'
+                 ORDER BY cutoff DESC,aligned DESC,batch_id LIMIT 1) WHERE accounting_status='VALID'"""
+        self.assertEqual(db.execute(query).fetchall(),[])
+        db.execute("DELETE FROM snapshots WHERE batch_id='aligned'")
+        self.assertEqual(db.execute(query).fetchone()[0],"legacy")
+        db.close()
 
     def test_metadata_receipt_and_document_id_required(self):
         from scripts.reconstruct_stock_history import filing_metadata
@@ -55,14 +93,14 @@ class BackfillQuarterTests(unittest.TestCase):
     def test_dry_run_never_persists(self):
         from unittest.mock import patch
         from scripts.reconstruct_stock_history import backfill_cli
-        with patch("scripts.reconstruct_stock_history.prepare_quarter",return_value=([],{"row_sha256":"a"*64})), patch("scripts.reconstruct_stock_history.apply_quarter") as apply:
+        with patch("scripts.reconstruct_stock_history.read_calendar",return_value=([],[],100)), patch("scripts.reconstruct_stock_history.prepare_period",return_value=([{}],{"row_sha256":"a"*64,"estimated_growth_bytes":100,"batch_id":"test"})), patch("scripts.reconstruct_stock_history.apply_quarter") as apply:
             self.assertEqual(backfill_cli(["--quarter","2023-Q2"]),0)
             apply.assert_not_called()
 
     def test_apply_requires_approved_exact_digest(self):
         from unittest.mock import patch
         from scripts.reconstruct_stock_history import apply_quarter,backfill_cli
-        with patch("scripts.reconstruct_stock_history.prepare_quarter") as prepare:
+        with patch("scripts.reconstruct_stock_history.prepare_period") as prepare:
             with self.assertRaises(SystemExit):
                 backfill_cli(["--quarter","2023-Q2","--mode","apply"])
             prepare.assert_not_called()

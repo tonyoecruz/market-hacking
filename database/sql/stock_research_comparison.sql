@@ -20,11 +20,27 @@ WITH prices AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
  WHERE dataset='HISTORICAL_FUNDAMENTALS'
+), stock_snapshots AS MATERIALIZED (
+ -- One snapshot per ranking date; exact month-end wins over legacy day 13.
+ -- Pick before filtering VALID, so REVIEW cannot be replaced by older rows.
+ SELECT DISTINCT s.batch_id,s.cutoff,(s.payload->>'ranking_date') IS NOT NULL AS aligned
+ FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
+ WHERE b.kind='stocks' AND (s.payload->>'ranking_date' IS NULL OR s.payload->>'ranking_date'=(s.cutoff+1)::text)
+), stock_snapshot_dates AS MATERIALIZED (
+ SELECT m.d,snap.batch_id,snap.cutoff
+ FROM (SELECT DISTINCT d FROM months) m
+ JOIN LATERAL (
+   SELECT batch_id,cutoff FROM stock_snapshots
+   WHERE cutoff<m.d AND cutoff>=date_trunc('month',m.d)::date
+   ORDER BY cutoff DESC,aligned DESC,batch_id
+   LIMIT 1
+ ) snap ON true
 ), official_reports AS MATERIALIZED (
- SELECT s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
+ SELECT DISTINCT s.batch_id,s.cutoff,s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
  FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
  WHERE b.kind='stocks'
  AND s.payload->>'accounting_status' = 'VALID'
+ AND (s.payload->>'ranking_date' IS NULL OR s.payload->>'ranking_date'=(s.cutoff+1)::text)
 ), growth_reports AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
@@ -43,7 +59,8 @@ WITH prices AS MATERIALIZED (
 ), selected AS MATERIALIZED (
  SELECT DISTINCT ON (c.ticker,c.m) c.*,r.h,r.ref,o.layout
  FROM closes c JOIN reports r ON r.ticker=c.ticker AND r.ref<=c.d-(CASE WHEN extract(month from r.ref)=12 THEN 90 ELSE 45 END)
- JOIN official_reports o ON o.entity=c.cnpj AND o.reference_date=r.ref AND o.delivery_date<c.d
+ JOIN stock_snapshot_dates sd ON sd.d=c.d
+ JOIN official_reports o ON o.batch_id=sd.batch_id AND o.cutoff=sd.cutoff AND o.entity=c.cnpj AND o.reference_date=r.ref AND o.delivery_date<c.d
  ORDER BY c.ticker,c.m,r.ref DESC,o.delivery_date DESC,o.version DESC
 ), cash AS MATERIALIZED (
  SELECT e.ticker,(x->>'payment_date')::date AS paid,(x->>'value_per_share')::numeric AS amount,x->>'adjusted' AS adjusted

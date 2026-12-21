@@ -61,6 +61,40 @@ class HistoryImportTests(unittest.TestCase):
                 (batch_id,cutoff,entity,reference_date,delivery_date,version,source_digest,payload)
                 VALUES ('cvm_stock_backfill_2023-q2_v1','2023-04-27','fixture','2022-12-31','2023-04-10',1,:digest,CAST(:payload AS jsonb))"""),{"digest":src,"payload":'{"publication_allowed":false}'})
             self.assertEqual(c.execute(text("SELECT count(*) FROM scope3_market_internal.history_research_rows")).scalar(),1)
+        # Continuous operation: existing v1 restrictions remain; v2 only
+        # accepts closed, aligned rows corroborated by the private calendar.
+        with engine.begin() as c:
+            c.execute(text("""CREATE TABLE scope3_market_internal.bolsai_pro_evidence
+                (dataset text,ticker text,source_digest text,fetched_at timestamptz,payload jsonb);
+                ALTER TABLE scope3_market_internal.bolsai_pro_evidence ENABLE ROW LEVEL SECURITY;
+                INSERT INTO scope3_market_internal.bolsai_pro_evidence VALUES
+                  ('MONTHLY_BENCHMARK','IBOV',repeat('a',64),'2025-12-03','{"monthly":[{"date":"2025-11-28"}]}'),
+                  ('MONTHLY_PRICE','PRIVATE',repeat('b',64),'2025-12-03','{"monthly":[{"date":"2025-11-28"}]}')"""))
+            c.execute(text(Path("database/sql/cvm_history_benchmark_reader.sql").read_text()))
+            for role in ("anon","authenticated","service_role"):
+                self.assertFalse(c.execute(text("SELECT has_table_privilege(:role,'scope3_market_internal.cvm_history_benchmark_calendar','SELECT,INSERT,UPDATE,DELETE')"),{"role":role}).scalar())
+            c.execute(text("SET LOCAL ROLE scope3_cvm_history_backfill"))
+            self.assertFalse(c.execute(text("SELECT has_table_privilege(current_user,'scope3_market_internal.bolsai_pro_evidence','SELECT')")).scalar())
+            self.assertEqual(c.execute(text("SELECT ranking_date,source_digest FROM scope3_market_internal.cvm_history_benchmark_calendar")).all(),[(date(2025,11,28),"a"*64)])
+            self.assertFalse(c.execute(text("SELECT has_table_privilege(current_user,'scope3_market_internal.cvm_history_benchmark_calendar','INSERT,UPDATE,DELETE')")).scalar())
+            c.execute(text("""INSERT INTO scope3_market_internal.history_research_batches
+                (batch_id,kind,source,source_digest,row_count)
+                VALUES ('cvm_stock_backfill_2025-11_v2','stocks','fixture',:digest,1)"""),{"digest":src})
+            row=dict(cutoff="2025-11-27",entity="fixture",reference_date="2025-09-30",delivery_date="2025-11-25",
+                     version=1,source_digest=src,payload={"publication_allowed":False,"accounting_status":"VALID",
+                     "ranking_date":"2025-11-28","benchmark_source_sha256":"a"*64})
+            stmt=text("""INSERT INTO scope3_market_internal.history_research_rows
+                (batch_id,cutoff,entity,reference_date,delivery_date,version,source_digest,payload)
+                VALUES ('cvm_stock_backfill_2025-11_v2',:cutoff,:entity,:reference_date,:delivery_date,:version,:source_digest,CAST(:payload AS jsonb))""")
+            bad={**row,"entity":"bad","payload":json.dumps({**row["payload"],"benchmark_source_sha256":"b"*64})}
+            with self.assertRaises(Exception):
+                with c.begin_nested():
+                    c.execute(stmt,bad)
+            c.execute(stmt,{**row,"payload":json.dumps(row["payload"])})
+            self.assertEqual(c.execute(text("SELECT count(*) FROM scope3_market_internal.history_research_rows")).scalar(),2)
+        with self.assertRaisesRegex(ValueError,"Aligned ranking already exists"):
+            persist(engine,"cvm_stock_backfill_2025-q4_v2","stocks","fixture",[row],src,
+                    strict_replay=True,reject_overlapping_rankings=True)
         engine.dispose()
 
 if __name__=="__main__":unittest.main()
