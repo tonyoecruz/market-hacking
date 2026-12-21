@@ -181,6 +181,41 @@ def apply_quarter(rows, plan, approved_digest):
     finally:
         engine.dispose()
 
+def _safe_db_error_tag(exc):
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "pgcode", None)
+    code_str = code if isinstance(code, str) and __import__("re").fullmatch(r"[0-9A-Z]{5}", code) else ""
+    msg = str(orig if orig is not None else exc).lower()
+    if any(k in msg for k in ("certificate", "ssl error", "ssl connection", "self-signed", "self signed", "unknown ca", "common name", "root cert", "tls")):
+        tag = "ssl_tls_verify_failed"
+    elif any(k in msg for k in ("password authentication failed", "authentication failed", "scram", "fe_sendauth")):
+        tag = "auth_password_failed"
+    elif "tenant or user not found" in msg:
+        tag = "tenant_or_user_not_found"
+    elif "role" in msg and "does not exist" in msg:
+        tag = "role_not_found"
+    elif "database" in msg and "does not exist" in msg:
+        tag = "database_not_found"
+    elif any(k in msg for k in ("too many connections", "max clients", "connection limit")):
+        tag = "pool_exhausted"
+    elif "timeout" in msg or "timed out" in msg:
+        tag = "connection_timeout"
+    elif "connection refused" in msg:
+        tag = "connection_refused"
+    elif any(k in msg for k in ("could not translate host name", "name or service not known")):
+        tag = "dns_resolution_failed"
+    elif "network is unreachable" in msg:
+        tag = "network_unreachable"
+    elif any(k in msg for k in ("server closed the connection", "connection closed", "ssl syscall error")):
+        tag = "server_closed_connection"
+    elif "permission denied" in msg:
+        tag = "permission_denied"
+    elif "no pg_hba.conf" in msg:
+        tag = "pg_hba_rejected"
+    else:
+        tag = "other"
+    return f"{tag} pgcode={code_str}" if code_str else tag
+
 def backfill_cli(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description="One independent CVM historical quarter")
@@ -200,6 +235,8 @@ def backfill_cli(argv=None):
     except Exception as exc:
         # DB driver exceptions may contain URLs or payloads: do not print them.
         print("CVM_BACKFILL_BLOCKED", type(exc).__name__, flush=True)
+        if type(exc).__name__ == "OperationalError":
+            print("CVM_BACKFILL_DIAG", _safe_db_error_tag(exc), flush=True)
         return 1
     return 0
 
