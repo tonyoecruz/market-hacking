@@ -1,0 +1,25 @@
+name: CVM historical backfill 2023-Q2 (read-only one-off)
+on:
+  push:
+    branches: ['ops/cvm-backfill-dry-run-2023q2']
+    paths: ['.github/workflows/cvm_backfill_q2_dry_run_once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: cvm-historical-backfill
+  cancel-in-progress: false
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests==2.32.5 sqlalchemy==2.0.59
+      - run: python -m unittest discover -s tests -p test_historical_reconstruction.py
+      - name: Reconstruct exact CVM filings (no DB access)
+        run: python -m scripts.reconstruct_stock_history --quarter 2023-Q2 --mode dry-run
