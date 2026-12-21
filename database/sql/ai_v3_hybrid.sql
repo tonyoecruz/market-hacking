@@ -68,6 +68,7 @@ WITH calendar AS MATERIALIZED (
  SELECT s.entity,s.reference_date,s.delivery_date,s.version,s.payload->>'accounting_layout' AS layout
  FROM scope3_market_internal.history_research_rows s JOIN scope3_market_internal.history_research_batches b USING(batch_id)
  WHERE b.kind='stocks'
+ AND s.payload->>'accounting_status' = 'VALID'
 ), st_growth_reports AS MATERIALIZED (
  SELECT e.ticker,(x->>'reference_date')::date AS ref,x AS h
  FROM scope3_market_internal.bolsai_pro_evidence e CROSS JOIN LATERAL jsonb_array_elements(e.payload->'history') x
