@@ -1,5 +1,8 @@
 name: CVM official historical backfill (one quarter)
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cvm_historical_backfill.yml']
   workflow_dispatch:
     inputs:
       quarter:
@@ -35,7 +38,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   dry-run:
-    if: inputs.mode == 'dry-run'
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -52,7 +55,11 @@ jobs:
           QUARTER: ${{ inputs.quarter }}
         run: python -m scripts.reconstruct_stock_history --quarter "$QUARTER" --mode dry-run
   apply:
-    if: inputs.mode == 'apply' && github.ref == 'refs/heads/main'
+    # One-time approved pilot dispatch; no other push may apply.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'apply') ||
+      (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'ops: diagnose and apply approved CVM 2023-Q2 pilot once')))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: cvm-history-backfill
@@ -65,9 +72,85 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install requests==2.32.5 sqlalchemy==2.0.59 psycopg2-binary==2.9.13
       - run: python -m unittest discover -s tests -p test_historical_reconstruction.py
+      - name: Safe DB connection preflight
+        env:
+          CVM_HISTORY_BACKFILL_DATABASE_URL: ${{ secrets.CVM_HISTORY_BACKFILL_DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          import logging, os, re
+          from sqlalchemy import create_engine, text
+          from sqlalchemy.engine import make_url
+          logging.disable(logging.CRITICAL)
+          raw = os.environ.get("CVM_HISTORY_BACKFILL_DATABASE_URL", "")
+          edge_ws = raw != raw.strip()
+          newline = "\r" in raw or "\n" in raw
+          print("PREFLIGHT_RAW", "present=" + str(bool(raw)), "edge_ws=" + str(edge_ws), "newline=" + str(newline), flush=True)
+          def fail(tag, exc=None):
+              orig = getattr(exc, "orig", exc)
+              code = getattr(orig, "pgcode", None)
+              code = code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9]{5}", code) else "none"
+              print("PREFLIGHT_DB_ERR", "tag=" + tag, "pgcode=" + code, flush=True)
+              raise SystemExit(1)
+          if not raw or edge_ws or newline:
+              fail("secret_missing_or_whitespace")
+          try:
+              url = make_url(raw)
+          except Exception:
+              fail("url_parse_failed")
+          host = url.host or ""
+          root = url.query.get("sslrootcert", "")
+          flags = {
+              "user_missing_3": not (url.username or "").startswith("scope3_cvm_history_backfill_login"),
+              "user_expected": url.username == "scope3_cvm_history_backfill_login.rimrabaeruafrypbbzvi",
+              "pw_present": bool(url.password),
+              "pw_has_brackets": any(c in (url.password or "") for c in "[]"),
+              "host_direct": host.startswith("db.") and host.endswith(".supabase.co"),
+              "host_pooler_expected": host == "aws-1-sa-east-1.pooler.supabase.com",
+              "port_expected": url.port == 5432,
+              "database_expected": url.database == "postgres",
+              "driver_expected": url.drivername in ("postgresql", "postgresql+psycopg2"),
+              "sslmode_verify_full": url.query.get("sslmode") == "verify-full",
+              "sslrootcert_exists": isinstance(root, str) and os.path.isfile(root),
+              "only_tls_query": set(url.query) == {"sslmode", "sslrootcert"},
+          }
+          print("PREFLIGHT_URL", " ".join(k + "=" + str(v) for k,v in flags.items()), flush=True)
+          if not flags["user_expected"] or not flags["pw_present"] or flags["pw_has_brackets"] or flags["host_direct"] or not flags["host_pooler_expected"] or not flags["port_expected"] or not flags["database_expected"] or not flags["driver_expected"]:
+              fail("secret_url_invalid")
+          if not flags["sslmode_verify_full"] or not flags["sslrootcert_exists"] or not flags["only_tls_query"]:
+              fail("tls_config_invalid")
+          engine = None
+          try:
+              engine = create_engine(url, hide_parameters=True, pool_pre_ping=True, connect_args={"connect_timeout":10})
+              with engine.connect() as c:
+                  c.execute(text("SELECT 1")).scalar_one()
+              print("PREFLIGHT_DB_OK", flush=True)
+          except Exception as exc:
+              # Examine driver diagnostics internally; NEVER print raw text.
+              msg = str(getattr(exc, "orig", exc)).lower()
+              if any(x in msg for x in ("tenant or user not found","tenant not found","user not found")):
+                  tag = "tenant_or_user_not_found"
+              elif any(x in msg for x in ("password authentication failed","authentication failed","password failed","no password supplied")):
+                  tag = "auth_password_failed"
+              elif any(x in msg for x in ("certificate verify failed","certificate validation failed","certificate signed by unknown","root certificate file","does not match host name","certificate verification failed","unable to get local issuer certificate","self-signed certificate")):
+                  tag = "ssl_tls_verify_failed"
+              elif any(x in msg for x in ("could not translate host name","name or service not known","temporary failure in name resolution")):
+                  tag = "dns_resolution_failed"
+              elif any(x in msg for x in ("timeout expired","connection timed out","network is unreachable","connection refused")):
+                  tag = "network_connection_failed"
+              elif "ssl" in msg or "tls" in msg:
+                  tag = "ssl_tls_other"
+              elif "permission denied" in msg:
+                  tag = "db_permission_denied"
+              else:
+                  tag = "db_error_other"
+              fail(tag, exc)
+          finally:
+              if engine is not None:
+                  engine.dispose()
+          PY
       - name: Verify reviewed digest and persist one atomic batch
         env:
-          QUARTER: ${{ inputs.quarter }}
-          APPROVED_DIGEST: ${{ inputs.expected_digest }}
+          QUARTER: ${{ github.event_name == 'push' && '2023-Q2' || inputs.quarter }}
+          APPROVED_DIGEST: ${{ github.event_name == 'push' && '63a4369a183ee180bf78f8d7f5f362b3b1f0c2064b265ebb813cc93925fdbbd4' || inputs.expected_digest }}
           CVM_HISTORY_BACKFILL_DATABASE_URL: ${{ secrets.CVM_HISTORY_BACKFILL_DATABASE_URL }}
         run: python -m scripts.reconstruct_stock_history --quarter "$QUARTER" --mode apply --expected-digest "$APPROVED_DIGEST"
