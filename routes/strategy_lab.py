@@ -177,7 +177,7 @@ def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,execution_m
         raise HTTPException(400,"Janela ou custo inválido")
     if not isfinite(initial_brl) or initial_brl<=0:
         raise HTTPException(400,"Capital inicial deve ser positivo e finito")
-    if weighting not in ("linear","equal") or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks") or rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind!="fiis"):
+    if weighting not in ("linear","equal") or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks") or rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind not in ("fiis","etfs")):
         raise HTTPException(400,"Controle de risco inválido")
     try:
         risk={}
