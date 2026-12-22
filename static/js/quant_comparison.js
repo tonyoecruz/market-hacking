@@ -4,6 +4,7 @@ document.addEventListener("DOMContentLoaded",()=>{
  const host=document.createElement("div");out.before(host);
  const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
  const fmt=(v,s="%")=>v==null||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString("pt-BR",{maximumFractionDigits:2,minimumFractionDigits:2})+s;
+ const fmtBrl=v=>v==null||!Number.isFinite(Number(v))?"—":"R$ "+Number(v).toLocaleString("pt-BR",{maximumFractionDigits:2,minimumFractionDigits:2});
  const labels={ia_dynamic_defensive:"SCOPE3 IA Dynamic Defensive","planilha:magic":"Magic Formula (planilha; Greenblatt consolidado)","teorico:greenblatt":"Greenblatt (teórico; não financeiro)",estrategia_ia:"Estratégia IA (walk-forward)",estrategia_ia_legado:"Estratégia IA original",bazin_fii:"Bazin FII",magic_fii:"Magic Formula FII",desconto_patrimonial:"Desconto Patrimonial",qualidade_premium:"Qualidade Premium",renda_constante:"Renda Constante",IBOV:"Ibovespa (IBOV)",CDI:"CDI",XFIX11:"XFIX11 (proxy IFIX)","XFIX11 (proxy IFIX)":"XFIX11 (proxy IFIX)"};
  const name=k=>labels[k]||k.replaceAll("_"," ").replace(":"," — ");
  const controls=el("div",null,"flex flex-wrap items-center gap-2 my-3");
@@ -14,11 +15,13 @@ document.addEventListener("DOMContentLoaded",()=>{
  const basis=select([["net","Após custos, sem IR"],["gross","Bruto"],["tax","Após custos e IR (estimativa)"]]);
  const exemption=select([["false","Sem isenção de ações"],["true","Com isenção de ações (vendas até R$ 20 mil/mês)"]]);exemption.disabled=btn.dataset.kind!=="stocks";
  const capital=el("input",null,"bg-gray-900 text-white border border-gray-600 rounded p-2");capital.type="number";capital.min="0.01";capital.step="0.01";capital.value="100000";capital.setAttribute("aria-label","Capital inicial em reais");
+ const isFiis=btn.dataset.kind==="fiis";
+ const rebalanceMode=select([["buy_and_hold","Buy & Hold (sem giro mensal)"],["monthly","Rebalanceamento mensal"]]);rebalanceMode.value=isFiis?"buy_and_hold":"monthly";rebalanceMode.disabled=!isFiis;
  const weighting=select([["linear","Pesos lineares (original)"],["equal","Pesos iguais (10% por ativo)"]]);
  const sectorCap=select([[0,"Sem trava setorial"],[1,"Máx. 1 ativo/setor"],[2,"Máx. 2 ativos/setor"],[3,"Máx. 3 ativos/setor"]]);sectorCap.disabled=btn.dataset.kind!=="stocks";
  const run=el("button","Comparar e Otimizar Estratégias","bg-emerald-900 text-emerald-300 font-bold rounded px-4 py-3");
  run.type="button";
- controls.append(run,el("span","Janela:"),period,el("span","Execução:"),executionMode,el("span","Slippage:"),spread,basis,el("span","Capital inicial (R$):"),capital,exemption,weighting,sectorCap);host.append(controls);
+ controls.append(run,el("span","Janela:"),period,el("span","Execução:"),executionMode,el("span","Carteira:"),rebalanceMode,el("span","Slippage:"),spread,basis,el("span","Capital inicial (R$):"),capital,exemption,weighting,sectorCap);host.append(controls);
  const body=el("div");host.append(body);
  // Keep the previous comparison accessible as historical research, not the new engine.
  btn.textContent="Consultar pesquisa histórica anterior";
@@ -38,6 +41,9 @@ document.addEventListener("DOMContentLoaded",()=>{
   const cdiLabel=taxed?"CDI líquido de IR":"CDI bruto",displayName=k=>k==="CDI"?cdiLabel:name(k);
   const metric=r=>r.model==="CDI"?(taxed?r.after_tax?.metrics:r.metrics):isBench(r)?r.metrics:taxed?r.tax_metrics:gross?r.gross:r.metrics;
   const selectedReturn=r=>taxed&&!isBench(r)?r.tax?.return_pct:metric(r)?.return_pct;
+  const initialBrl=Number(data.fees?.initial_brl)||100000;
+  const finalBrl=r=>{if(taxed&&!isBench(r)&&r.tax?.final_brl!=null)return r.tax.final_brl;const ret=selectedReturn(r);return ret==null?null:initialBrl*(1+Number(ret)/100);};
+  const holdMode=data.rebalance_mode==="buy_and_hold";
   const benchmarkCdi=metric(cdi||{})?.return_pct,benchmarkIbov=ibov?.metrics?.return_pct;
   const coverage=(r,key=basis.value)=>r.coverage?.[key]??null;
   const isFull=(r,key=basis.value)=>coverage(r,key)?.months===data.months;
@@ -46,7 +52,8 @@ document.addEventListener("DOMContentLoaded",()=>{
   const legendName=r=>isBench(r)?displayName(r.model):displayName(r.model)+" ("+coverageLabel(r)+")";
   const points=r=>r.model==="CDI"?(taxed?r.after_tax?.points:r.points):isBench(r)?r.points:taxed?r.tax_points:gross?r.gross_points:r.points;
   const rows=[...data.rows].sort((a,b)=>(metric(b)?.sharpe??-Infinity)-(metric(a)?.sharpe??-Infinity)||a.model.localeCompare(b.model));
-  body.append(el("h3","Comparativo quantitativo | "+data.window[0]+" — "+data.window.at(-1),"text-lg font-semibold text-white"));
+  body.append(el("h3","Comparativo quantitativo | "+data.window[0]+" — "+data.window.at(-1)+(holdMode?" · Buy & Hold (sem giro mensal)":""),"text-lg font-semibold text-white"));
+  if(holdMode)body.append(el("p","Modo Buy & Hold (FIIs): compra única no 1º pregão útil D+1, zero vendas de rebalanceamento (sem corretagem, slippage ou IR de 20% por giro mensal), rendimentos mensais isentos reinvestidos no custo fiscal (basis) e amortizações abatidas do basis. Valor final líquido marcado a mercado no encerramento.","text-sm text-emerald-300 my-2"));
   body.append(el("p",(data.execution_mode==="d1"?"Execução simulada em D+1; calendário e preços ainda não certificados independentemente. ":"Pesquisa experimental no fechamento mensal. ")+"Nenhuma homologação de retorno total independente. IA treina com seis meses anteriores; lacunas ficam em branco. Em ETFs, a janela de 36 meses cobre o Sharpe, não todos os modelos.","text-sm text-yellow-300 my-2"));
   body.append(el("p",taxed?(cdi?.after_tax?cdiLabel+" — "+cdi.after_tax.days+" dias corridos; IR no resgate: "+fmt(cdi.after_tax.rate_pct)+". IBOV sem IR.":"CDI líquido indisponível: datas exatas ou fatores incompletos."):"CDI bruto — IBOV sem IR.","text-sm text-gray-300"));
   if(data.risk?.sector_cap)body.append(el("p","Trava: "+data.risk.sector_cap+" ativos/setor; classificação atual, não histórica. Setores desconhecidos excluídos.","text-yellow-300 text-sm"));
@@ -71,9 +78,9 @@ document.addEventListener("DOMContentLoaded",()=>{
    plot.append(g);
   }
   for(const s of series){const label=el("label",null,"flex items-center gap-1"),ck=el("input");ck.type="checkbox";ck.checked=shown.has(s.r.model);ck.disabled=!hasSeries(s);ck.addEventListener("change",()=>{if(ck.checked)shown.add(s.r.model);else shown.delete(s.r.model);draw();});const txt=el("span",legendName(s.r));txt.style.color=s.c;label.append(ck,txt);legend.append(label);}
-  const rankrows=rows.map(r=>{const m=metric(r),b=el("button",name(r.model),"text-emerald-300 underline");b.type="button";b.addEventListener("click",()=>inspect(r));const full=isFull(r),status=el("span",coverageLabel(r)+(full&&m?" · "+(m.excess_cdi_pp>0?"Bateu CDI":"Não bateu CDI"):""),full&&m?(m.excess_cdi_pp>0?"text-green-300":"text-gray-400"):"text-yellow-300");return[b,fullCell(r,"gross",r.gross?.return_pct),fullCell(r,"net",r.metrics?.return_pct),fullCell(r,"tax",r.tax?.return_pct),fullCell(r,basis.value,m?.cagr_pct),fullCell(r,basis.value,m?.sharpe,""),fullCell(r,basis.value,m?.pct_cdi),fullCell(r,basis.value,benchmarkCdi),fullCell(r,basis.value,benchmarkIbov),fullCell(r,basis.value,selectedReturn(r)!=null&&benchmarkIbov!=null?selectedReturn(r)-benchmarkIbov:null,""),status];});
+  const rankrows=rows.map(r=>{const m=metric(r),b=el("button",name(r.model),"text-emerald-300 underline");b.type="button";b.addEventListener("click",()=>inspect(r));const full=isFull(r),status=el("span",coverageLabel(r)+(full&&m?" · "+(m.excess_cdi_pp>0?"Bateu CDI":"Não bateu CDI"):""),full&&m?(m.excess_cdi_pp>0?"text-green-300":"text-gray-400"):"text-yellow-300");return[b,fullCell(r,"gross",r.gross?.return_pct),fullCell(r,"net",r.metrics?.return_pct),fullCell(r,"tax",r.tax?.return_pct),isFull(r,basis.value)?fmtBrl(finalBrl(r)):"N/A",fullCell(r,basis.value,m?.cagr_pct),fullCell(r,basis.value,m?.sharpe,""),fullCell(r,basis.value,m?.pct_cdi),fullCell(r,basis.value,benchmarkCdi),fullCell(r,basis.value,benchmarkIbov),fullCell(r,basis.value,selectedReturn(r)!=null&&benchmarkIbov!=null?selectedReturn(r)-benchmarkIbov:null,""),status];});
   body.append(el("h4","Classificação — somente janela integral","font-semibold mt-4"));
-  body.append(table(["Estratégia","Bruto","Após custos, sem IR","Após custos e IR (estim.)","CAGR","Sharpe","% do CDI",cdiLabel,"IBOV","Dif. IBOV (p.p.)","Cobertura / status"],rankrows));
+  body.append(table(["Estratégia","Bruto","Após custos, sem IR","Após custos e IR (estim.)","Valor final líq. (R$)","CAGR","Sharpe","% do CDI",cdiLabel,"IBOV","Dif. IBOV (p.p.)","Cobertura / status"],rankrows));
   const pieces=c=>c?(c.segments||[c]):[];
   const segmentLabel=c=>c.months+"/"+data.months+" meses: "+c.from+" a "+c.to;
   const partialRows=rows.filter(r=>coverage(r)&&!isFull(r));
@@ -82,7 +89,7 @@ document.addEventListener("DOMContentLoaded",()=>{
    body.append(el("p","Cenário: "+basis.selectedOptions[0].textContent+". Cada linha tem sua própria data-base; não participa da classificação integral.","text-sm text-yellow-300"));
    body.append(table(["Estratégia","Cobertura","Retorno parcial","CDI bruto","CDI líquido de IR","Prazo / IR CDI","IBOV","Dif. IBOV (p.p.)"],partialRows.flatMap(r=>pieces(coverage(r)).map(c=>[name(r.model),segmentLabel(c),fmt(c.return_pct),fmt(c.cdi_pct),fmt(c.cdi_after_tax_pct),c.cdi_days!=null?c.cdi_days+" dias / "+fmt(c.cdi_ir_rate_pct):"N/A",fmt(c.ibov_pct),fmt(c.ibov_pct!=null?c.return_pct-c.ibov_pct:null,"")]))));
   }
-  body.append(table(["Referência (janela integral)","Retorno","CAGR"],data.benchmarks.map(r=>[displayName(r.model),fmt(metric(r)?.return_pct),fmt(metric(r)?.cagr_pct)])));
+  body.append(table(["Referência (janela integral)","Retorno","Valor final (R$)","CAGR"],data.benchmarks.map(r=>[displayName(r.model),fmt(metric(r)?.return_pct),fmtBrl(finalBrl(r)),fmt(metric(r)?.cagr_pct)])));
   body.append(detail);
   function inspect(r){
    chosen=r.model;detail.replaceChildren();detail.append(el("h4","Raio-X | "+displayName(r.model),"text-lg font-bold text-white"));
@@ -93,6 +100,11 @@ document.addEventListener("DOMContentLoaded",()=>{
    if(r.coverage_reason)detail.append(el("p",r.coverage_reason,"text-yellow-300 mt-2"));
    detail.append(table(["Cenário de retorno","Cobertura","Retorno acumulado na cobertura","CDI bruto na cobertura","CDI líquido na cobertura","IBOV na cobertura"],[["Bruto","gross"],["Após custos operacionais, sem IR","net"],["Após custos operacionais e IR (estimativa)","tax"]].flatMap(([label,key])=>{const cs=pieces(coverage(r,key));return cs.length?cs.map(c=>[label,segmentLabel(c),fmt(c.return_pct),fmt(c.cdi_pct),fmt(c.cdi_after_tax_pct),fmt(c.ibov_pct)]):[[label,coverageLabel(r,key),"N/A","N/A","N/A","N/A"]];})));
    detail.append(table(["Métrica (janela integral)","Bruto","Líquido antes de IR"],[["Retorno acumulado",fmt(r.gross?.return_pct),fmt(n?.return_pct)],["CAGR",fmt(r.gross?.cagr_pct),fmt(n?.cagr_pct)],["% CDI",fmt(r.gross?.pct_cdi),fmt(n?.pct_cdi)],["Alpha Jensen anualizado",fmt(r.gross?.alpha_ibov_annual_pct),fmt(n?.alpha_ibov_annual_pct)],["Excesso sobre IBOV (p.p.)",fmt(r.gross?.excess_ibov_pp,""),fmt(n?.excess_ibov_pp,"")],["Drawdown mensal",fmt(r.gross?.drawdown_pct),fmt(n?.drawdown_pct)],["Volatilidade anualizada",fmt(r.gross?.volatility_pct),fmt(n?.volatility_pct)],["Sharpe",fmt(r.gross?.sharpe,""),fmt(n?.sharpe,"")],["Turnover anual",fmt(r.gross?.turnover_annual_pct),fmt(n?.turnover_annual_pct)]]));
+   if(r.tax?.final_brl!=null){
+    const summaryRows=[["Capital inicial",fmtBrl(initialBrl)],["Valor final líquido (marcação a mercado)",fmtBrl(r.tax.final_brl)],["Custo fiscal acumulado (basis final)",fmtBrl(r.tax.final_basis_brl)],["Vendas de rebalanceamento",String(r.tax.rebalance_sales_count??0)+" ("+fmtBrl(r.tax.total_sales_brl??0)+")"],["IR apurado no período",fmtBrl(r.tax.ir_brl)]];
+    if(r.tax.exempt_income_brl!=null)summaryRows.splice(3,0,["Rendimentos isentos reinvestidos no basis",fmtBrl(r.tax.exempt_income_brl)],["Amortizações abatidas do basis",fmtBrl(r.tax.amortization_brl??0)]);
+    detail.append(el("h5","Apuração patrimonial e fiscal"+(holdMode?" (Buy & Hold sem giro mensal)":""),"font-semibold mt-4"),table(["Item","Valor"],summaryRows));
+   }
    detail.append(el("p","B3: "+fmt(data.fees.b3_per_side_pct)+" por ponta (premissa estimada); slippage: "+fmt(data.fees.slippage_per_side_pct)+" por ponta. IR estimado com preços ajustados como proxy, sem certificação fiscal, sem liquidação final.","text-sm text-gray-400"));
    detail.append(el("h5","Sensibilidade de frequência e troca","font-semibold mt-4"));
    if(r.matrix?.length)detail.append(table(["Frequência","Troca","Bruto","Após custos, sem IR","Após custos e IR (estim.)","Sharpe líquido","Giro anual"],r.matrix.map(a=>[({1:"Mensal",3:"Trimestral",12:"Anual"})[a.frequency],a.policy==="reset"?"Zerar e recomprar":"Reter Top 10",fmt(a.gross?.return_pct),fmt(a.net?.return_pct),fmt(a.tax?.return_pct),fmt(a.net?.sharpe,""),fmt(a.net?.turnover_annual_pct)])));
@@ -110,9 +122,9 @@ document.addEventListener("DOMContentLoaded",()=>{
  async function fetchResults(){
   if(!capital.checkValidity()||!Number.isFinite(Number(capital.value))||Number(capital.value)<=0){capital.reportValidity();return;}
   const id=++generation;run.disabled=true;body.textContent="Executando backtest comparativo…";
-  try{const res=await fetch("/api/strategy-lab/quant/"+encodeURIComponent(btn.dataset.kind)+"?months="+period.value+"&spread_bps="+spread.value+"&execution_mode="+executionMode.value+"&stock_exemption="+encodeURIComponent(exemption.disabled?"false":exemption.value)+"&initial_brl="+encodeURIComponent(capital.value)+"&weighting="+weighting.value+"&sector_cap="+(sectorCap.disabled?"0":sectorCap.value),{credentials:"same-origin",cache:"no-store"});if(!res.ok)throw Error(String(res.status));const x=await res.json();if(id!==generation)return;data=x;render();}
+  try{const res=await fetch("/api/strategy-lab/quant/"+encodeURIComponent(btn.dataset.kind)+"?months="+period.value+"&spread_bps="+spread.value+"&execution_mode="+executionMode.value+"&rebalance_mode="+encodeURIComponent(rebalanceMode.disabled?"monthly":rebalanceMode.value)+"&stock_exemption="+encodeURIComponent(exemption.disabled?"false":exemption.value)+"&initial_brl="+encodeURIComponent(capital.value)+"&weighting="+weighting.value+"&sector_cap="+(sectorCap.disabled?"0":sectorCap.value),{credentials:"same-origin",cache:"no-store"});if(!res.ok)throw Error(String(res.status));const x=await res.json();if(id!==generation)return;data=x;render();}
   catch(e){if(id===generation)body.textContent="Não foi possível executar o motor quantitativo ("+e.message+"). A pesquisa anterior permanece acessível.";}
   finally{if(id===generation)run.disabled=false;}
  }
- run.addEventListener("click",fetchResults);period.addEventListener("change",()=>{if(data)fetchResults();});spread.addEventListener("change",()=>{if(data)fetchResults();});basis.addEventListener("change",render);weighting.addEventListener("change",()=>{if(data)fetchResults();});sectorCap.addEventListener("change",()=>{if(data)fetchResults();});exemption.addEventListener("change",()=>{if(data)fetchResults();});capital.addEventListener("change",()=>{if(data)fetchResults();});executionMode.addEventListener("change",()=>{if(data)fetchResults();});
+ run.addEventListener("click",fetchResults);period.addEventListener("change",()=>{if(data)fetchResults();});spread.addEventListener("change",()=>{if(data)fetchResults();});basis.addEventListener("change",render);weighting.addEventListener("change",()=>{if(data)fetchResults();});sectorCap.addEventListener("change",()=>{if(data)fetchResults();});exemption.addEventListener("change",()=>{if(data)fetchResults();});capital.addEventListener("change",()=>{if(data)fetchResults();});executionMode.addEventListener("change",()=>{if(data)fetchResults();});rebalanceMode.addEventListener("change",()=>{if(data)fetchResults();});
 });

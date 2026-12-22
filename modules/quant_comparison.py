@@ -231,20 +231,43 @@ def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=
             entry["amortization_brl"]=round(amort_total,2)
         ledger.append(entry)
     complete=bool(factors) and all(positive(f) for f in factors)
-    return {"status":"ESTIMATE_ADJUSTED_PRICE_PROXY" if complete else "INSUFFICIENT_DATA","return_pct":pct(prod(factors)-1) if complete else None,"factors":factors,"ir_brl":round(paid,2) if complete else None,"ledger":ledger}
+    sales_count=sum(1 for e in ledger if e["sales_brl"]>0)
+    total_sales=round(sum(e["sales_brl"] for e in ledger),2)
+    out={"status":"ESTIMATE_ADJUSTED_PRICE_PROXY" if complete else "INSUFFICIENT_DATA",
+         "return_pct":pct(prod(factors)-1) if complete else None,
+         "factors":factors,
+         "ir_brl":round(paid,2) if complete else None,
+         "final_brl":round(sum(h.values()),2) if complete else None,
+         "final_basis_brl":round(sum(basis.values()),2) if complete else None,
+         "rebalance_sales_count":sales_count,
+         "total_sales_brl":total_sales,
+         "ledger":ledger}
+    if kind=="fiis":
+        out["exempt_income_brl"]=round(sum(e.get("exempt_income_brl",0.) for e in ledger),2) if complete else None
+        out["amortization_brl"]=round(sum(e.get("amortization_brl",0.) for e in ledger),2) if complete else None
+    return out
 
-def simulate(ranks,market,freq,policy,fee,start=0,end=None,weighting="linear"):
+def simulate(ranks,market,freq,policy,fee,start=0,end=None,weighting="linear",buy_and_hold=False):
     end=len(market)-1 if end is None else end
     # Each missing interval ends the independent simulation. Resume only
     # at the next covered scheduled rebalance with fresh capital.
     h={};factors=[];turn=[];targets=[];costs=[];trades=[];valid=True;began=False
-    signal_targets=[weights(ranks.get(market[start+((j-start)//freq)*freq]["month"],[]),weighting) for j in range(start,end)]
+    if buy_and_hold:
+        first_target=None
+        signal_targets=[]
+        for j in range(start,end):
+            if first_target is None:
+                first_target=weights(ranks.get(market[j]["month"],[]),weighting)
+            signal_targets.append(first_target)
+    else:
+        signal_targets=[weights(ranks.get(market[start+((j-start)//freq)*freq]["month"],[]),weighting) for j in range(start,end)]
     for i in range(start,end):
-        if not valid or (not began and (i-start)%freq!=0):
+        if not valid or (not began and not buy_and_hold and (i-start)%freq!=0):
             trades.append(None);factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
         old=sum(h.values()) if h else 1.
         before=dict(h);tx=cost=0.
-        if (i-start)%freq==0:
+        do_rebalance=(not began) if buy_and_hold else ((i-start)%freq==0)
+        if do_rebalance:
             target=weights(ranks.get(market[i]["month"],[]),weighting)
             if target is None:valid=False
             else:
@@ -272,19 +295,19 @@ def simulate(ranks,market,freq,policy,fee,start=0,end=None,weighting="linear"):
         if h2 is None:
             valid=True;began=False;h={}
             trades.append(None);factors.append(None);turn.append(None);targets.append(None);costs.append(None);continue
-        trades.append({"before":before,"after":dict(h),"reset":policy=="reset" and (i-start)%freq==0})
+        trades.append({"before":before,"after":dict(h),"reset":(not buy_and_hold) and policy=="reset" and (i-start)%freq==0})
         total=sum(h.values());targets.append({t:v/total for t,v in h.items()})
         began=True
         factors.append(sum(h2.values())/old);turn.append(tx);costs.append(cost);h=h2
     return {"factors":factors,"turn":turn,"targets":targets,"signal_targets":signal_targets,"costs":costs,"trades":trades}
 
-def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain',weighting='linear',sectors=None,sector_cap=0):
+def walk_forward(paths,market,cdi,fee,start,frequency=1,policy='retain',weighting='linear',sectors=None,sector_cap=0,buy_and_hold=False):
     """Choose two distinct models on strictly preceding six realized months.
     Candidate weights for the next holding month are combined; actual portfolio pays own turnover.
     """
     h={};factors=[];turn=[];choices=[];costs=[];trades=[];began=False;last_rebalance=None
     for i in range(start,len(market)-1):
-        rebalance=last_rebalance is None or i-last_rebalance>=frequency
+        rebalance=(not began) if buy_and_hold else (last_rebalance is None or i-last_rebalance>=frequency)
         if began and not rebalance:
             trades.append({"before":dict(h),"after":dict(h),"reset":False})
             old=sum(h.values());h2=advance(h,market[i]['prices'],market[i+1]['prices'],market[i].get('distributions'))
@@ -426,10 +449,12 @@ def point_coverage(points,market,cdi,ibov):
         "months":sum(x["months"] for x in segments),"segments":segments,
         **dict.fromkeys(("return_pct","cdi_pct","cdi_after_tax_pct","cdi_days","cdi_ir_rate_pct","ibov_pct"))}
 
-def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0,sectors=None):
+def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0,sectors=None,rebalance_mode="monthly"):
     if weighting not in ("linear","equal") or type(sector_cap) is not int or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks"):raise ValueError("invalid risk options")
+    if rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind!="fiis"):raise ValueError("invalid rebalance mode")
     if not positive(initial_brl) or not isinstance(stock_exemption,bool):raise ValueError("invalid tax parameters")
     if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15):raise ValueError("invalid parameters")
+    hold=rebalance_mode=="buy_and_hold"
     market=list(market);rank_rows=list(rank_rows);dates=[r["month"] for r in market]
     if len(dates)<2 or any(month_index(b)-month_index(a)!=1 for a,b in zip(dates,dates[1:])):raise ValueError("incomplete calendar")
     available=len(dates)-1
@@ -453,31 +478,31 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
             mg=metrics(gross["factors"],bench,ib,gross["turn"])
             matrix.append({"frequency":f,"policy":p,"net":mn,"gross":mg,"tax":tax_simulation(net,market,start,kind,fee,stock_exemption,initial_brl)})
         # Fixed default, do not rank by ex-post best configuration.
-        net=simulate(ranks[model],market,1,"retain",fee,start,weighting=weighting);gross=simulate(ranks[model],market,1,"retain",0,start,weighting=weighting)
-        full=simulate(ranks[model],market,1,"retain",fee,weighting=weighting)
+        net=simulate(ranks[model],market,1,"retain",fee,start,weighting=weighting,buy_and_hold=hold);gross=simulate(ranks[model],market,1,"retain",0,start,weighting=weighting,buy_and_hold=hold)
+        full=simulate(ranks[model],market,1,"retain",fee,weighting=weighting,buy_and_hold=hold)
         score=metrics(net["factors"],bench,ib,net["turn"])
         entry=[]
         for i in range(available-2):
-            r=simulate(ranks[model],market,1,"retain",fee,i,i+3,weighting=weighting)
+            r=simulate(ranks[model],market,1,"retain",fee,i,i+3,weighting=weighting,buy_and_hold=hold)
             m=metrics(r["factors"],cdi[i:i+3])
             entry.append({"entry":dates[i],"return_pct":m["return_pct"] if m else None,"beat_cdi":m["excess_cdi_pp"]>0 if m else None})
-        rows.append({"model":"estrategia_ia_legado" if model=="estrategia_ia" else model,"metrics":score,"gross":metrics(gross["factors"],bench,ib),
+        rows.append({"model":"estrategia_ia_legado" if model=="estrategia_ia" else model,"rebalance_mode":rebalance_mode,"metrics":score,"gross":metrics(gross["factors"],bench,ib),
             "tax":tax_simulation(net,market,start,kind,fee,stock_exemption,initial_brl),"points":line(net["factors"],window,True),"gross_points":line(gross["factors"],window,True),"matrix":matrix,"rolling":rolling(full["factors"],cdi),"entry_sensitivity":entry,"complete_months":sum(positive(f) for f in net["factors"]),"regime":regime_summary(net["factors"],bench,ib)})
-    ai=walk_forward(paths,market,cdi,fee,start,weighting=weighting,sectors=sectors,sector_cap=sector_cap)
+    ai=walk_forward(paths,market,cdi,fee,start,weighting=weighting,sectors=sectors,sector_cap=sector_cap,buy_and_hold=hold)
     # Gross version uses identical chosen net-trained targets, not re-selection on gross history.
-    ai_gross=walk_forward(paths,market,cdi,0,start,weighting=weighting,sectors=sectors,sector_cap=sector_cap)
+    ai_gross=walk_forward(paths,market,cdi,0,start,weighting=weighting,sectors=sectors,sector_cap=sector_cap,buy_and_hold=hold)
     actual=[i for i,f in enumerate(ai["factors"]) if positive(f)]
     complete=metrics(ai["factors"],bench,ib,ai["turn"])
     partial=None
     if actual and actual==list(range(actual[0],actual[-1]+1)):
         a,b=actual[0],actual[-1]+1
         partial={"from":window[a],"to":window[b],"months":b-a,"metrics":metrics(ai["factors"][a:b],bench[a:b],ib[a:b],ai["turn"][a:b])}
-    ai_full=walk_forward(paths,market,cdi,fee,0,weighting=weighting,sectors=sectors,sector_cap=sector_cap)
+    ai_full=walk_forward(paths,market,cdi,fee,0,weighting=weighting,sectors=sectors,sector_cap=sector_cap,buy_and_hold=hold)
     ai_matrix=[]
     for freq,policy in CONFIGS:
         n=walk_forward(paths,market,cdi,fee,start,freq,policy,weighting,sectors,sector_cap);g=walk_forward(paths,market,cdi,0,start,freq,policy,weighting,sectors,sector_cap)
         ai_matrix.append({"frequency":freq,"policy":policy,"net":metrics(n["factors"],bench,ib,n["turn"]),"gross":metrics(g["factors"],bench,ib,g["turn"]),"tax":tax_simulation(n,market,start,kind,fee,stock_exemption,initial_brl),"complete_months":sum(positive(x) for x in n["factors"])})
-    rows.append({"model":"estrategia_ia","metrics":complete,"gross":metrics(ai_gross["factors"],bench,ib,ai_gross["turn"]),"points":line(ai["factors"],window,True),
+    rows.append({"model":"estrategia_ia","rebalance_mode":rebalance_mode,"metrics":complete,"gross":metrics(ai_gross["factors"],bench,ib,ai_gross["turn"]),"points":line(ai["factors"],window,True),
         "tax":tax_simulation(ai,market,start,kind,fee,stock_exemption,initial_brl),"gross_points":line(ai_gross["factors"],window,True),"partial":partial,"choices":ai["choices"],"matrix":ai_matrix,"rolling":rolling(ai_full["factors"],cdi),"entry_sensitivity":[],"complete_months":len(actual),"regime":regime_summary(ai["factors"],bench,ib)})
     for r in rows:
         if not r["metrics"]:
@@ -521,13 +546,16 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
     has_fii_tr=kind=="fiis" and any(isinstance(r.get("distributions"),dict) for r in market[start:-1])
     total_return_audit=("ATENÇÃO — FIIs usam adjusted_close para base/splits + proventos não ajustados (DIVIDENDS por ex_date) com guarda contra dupla contagem quando adj != close; não constitui certificação fiscal independente."
         if has_fii_tr else "ATENÇÃO — série ajustada do fornecedor não homologada.")
+    limitations=["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; peso igualitário restaura 10% por ativo no rebalanceamento, pagando custos sobre diferenças. Trava setorial usa classificação atual, não histórica, exclui setores desconhecidos e bloqueia carteiras sem dez elegíveis. Magic Formula e Greenblatt pertencem à mesma família na IA. A matriz não elege vencedor retrospectivo.","Cobertura parcial: cada lacuna encerra um segmento; o próximo rebalanceamento executável inicia novo capital a 0%, sem retorno ou imposto encadeado entre segmentos. As referências são calculadas separadamente em cada subjanela e não entram na classificação integral."]
+    if hold:
+        limitations.append("Modo Buy & Hold (exclusivo FIIs): carteira montada uma única vez na primeira execução D+1 elegível, sem vendas de rebalanceamento nem custos/IR de giro mensal; rendimentos isentos reinvestidos somam ao custo fiscal (basis) e amortizações abatem o basis, com marcação a mercado no encerramento.")
     from modules.quant_provenance import comparison_provenance
-    return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"kind":kind,"available_months":available,"months":months,
+    return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"kind":kind,"rebalance_mode":rebalance_mode,"available_months":available,"months":months,
         "provenance":comparison_provenance(market,rank_rows,sectors),
-        "window":window,"risk":{"weighting":weighting,"sector_cap":sector_cap,"sector_basis":"CURRENT_STOCK_CLASSIFICATION_NOT_POINT_IN_TIME" if sector_cap else None},"rows":rows,"benchmarks":benchmarks,
+        "window":window,"risk":{"weighting":weighting,"rebalance_mode":rebalance_mode,"sector_cap":sector_cap,"sector_basis":"CURRENT_STOCK_CLASSIFICATION_NOT_POINT_IN_TIME" if sector_cap else None},"rows":rows,"benchmarks":benchmarks,
         "fees":{"b3_per_side_pct":pct(FEE),"slippage_per_side_pct":spread_bps/100,"ir_status":"ESTIMATE_ADJUSTED_PRICE_PROXY","initial_brl":initial_brl,"stock_exemption":stock_exemption},
         "audit":{"lookahead":"ATENÇÃO — datas de entrega e defasagens aplicadas; revisões retrospectivas não reconciliadas.","survivorship":"ATENÇÃO — universo atual, deslistagens não reconciliadas.","execution":"ATENÇÃO — fechamento mensal proxy; D+1 não comprovado.","total_return":total_return_audit},
-        "limitations":["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; peso igualitário restaura 10% por ativo no rebalanceamento, pagando custos sobre diferenças. Trava setorial usa classificação atual, não histórica, exclui setores desconhecidos e bloqueia carteiras sem dez elegíveis. Magic Formula e Greenblatt pertencem à mesma família na IA. A matriz não elege vencedor retrospectivo.","Cobertura parcial: cada lacuna encerra um segmento; o próximo rebalanceamento executável inicia novo capital a 0%, sem retorno ou imposto encadeado entre segmentos. As referências são calculadas separadamente em cada subjanela e não entram na classificação integral."]}
+        "limitations":limitations}
 
 # A D+1 signal cannot use the immediately preceding return ending after that signal.
 # Six completed momentum/training returns therefore need seven earlier boundaries.
@@ -557,9 +585,10 @@ def load_stock_ranks(conn,rank_sql,batches):
     # Maintain the previous deterministic model/month ordering across batches.
     return sorted(rows,key=lambda r:(r["model"],r["month"]))
 
-def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0):
+def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0,rebalance_mode="monthly"):
     from sqlalchemy import text
     if kind not in MODELS or execution_mode not in ("proxy","d1"):raise ValueError("unknown kind or execution mode")
+    if rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind!="fiis"):raise ValueError("invalid rebalance mode")
     from modules.quant_provenance import evidence_manifest
     with engine.begin() as c:
         c.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
@@ -629,7 +658,7 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
     if execution_mode=="d1":
         if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or not signals or market[-1]["month"]!=signals[-1][:7]:
             return {"status":"INSUFFICIENT_DATA","available_months":0,"requested_months":months,"execution_mode":"d1","reason":"Calendário D+1 ainda incompleto."}
-        result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
+        result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors,rebalance_mode=rebalance_mode)
         result["execution_mode"]="d1"
         if result["status"]=="EXPLORATORY_ONLY":
             result["provenance"]["upstream_manifest"]=manifest
@@ -637,7 +666,7 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
             result["audit"]["execution"]="ATENÇÃO — execução simulada no fechamento D+1 pela série diária do fornecedor, sem substituição de data; calendário B3 e preços ainda não certificados independentemente."
             result["limitations"].append("Datas do gráfico identificam o mês do sinal; retornos e benchmarks usam fechamentos D+1. Treino IA exclui o último intervalo que termina após o sinal; pesos candidatos são definidos pelos rankings anteriores ao fechamento D+1.")
         return result
-    result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors)
+    result=evaluate(kind,ranks,market,months,spread_bps,stock_exemption,initial_brl,weighting,sector_cap,sectors,rebalance_mode=rebalance_mode)
     if result["status"]=="EXPLORATORY_ONLY":result["provenance"]["upstream_manifest"]=manifest
     return result
 

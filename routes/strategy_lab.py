@@ -168,7 +168,7 @@ def comparison_results(kind:str,user=Depends(get_current_user_from_cookie)):
         raise HTTPException(503,"Comparação temporariamente indisponível") from None
 
 @router.get("/quant/{kind}",include_in_schema=False)
-def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,execution_mode:str="proxy",user=Depends(get_current_user_from_cookie),stock_exemption:bool=False,initial_brl:float=100000.,weighting:str="linear",sector_cap:int=0):
+def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,execution_mode:str="proxy",user=Depends(get_current_user_from_cookie),stock_exemption:bool=False,initial_brl:float=100000.,weighting:str="linear",sector_cap:int=0,rebalance_mode:str="monthly"):
     from modules.bolsai_daily import owner
     from modules.quant_comparison import load,MODELS
     if not owner(user):
@@ -177,12 +177,13 @@ def quantitative_comparison(kind:str,months:int=12,spread_bps:int=10,execution_m
         raise HTTPException(400,"Janela ou custo inválido")
     if not isfinite(initial_brl) or initial_brl<=0:
         raise HTTPException(400,"Capital inicial deve ser positivo e finito")
-    if weighting not in ("linear","equal") or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks"):
+    if weighting not in ("linear","equal") or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks") or rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind!="fiis"):
         raise HTTPException(400,"Controle de risco inválido")
     try:
         risk={}
         if weighting!="linear":risk["weighting"]=weighting
         if sector_cap:risk["sector_cap"]=sector_cap
+        if rebalance_mode!="monthly":risk["rebalance_mode"]=rebalance_mode
         return JSONResponse(load(db.engine,kind,months,spread_bps,execution_mode=execution_mode,stock_exemption=stock_exemption,initial_brl=initial_brl,**risk),headers={"Cache-Control":"no-store, private"})
     except Exception as exc:
         # SQLAlchemy wraps driver errors; do not log repr/str, SQL parameters or

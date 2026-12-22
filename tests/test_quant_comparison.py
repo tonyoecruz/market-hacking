@@ -733,6 +733,88 @@ class QuantTests(unittest.TestCase):
         self.assertGreater(bazin["tax"]["return_pct"],10.)
         self.assertEqual(bazin["tax"]["ir_brl"],0.0)
 
+    def test_fii_buy_and_hold_zero_rebalance_sales_zero_turnover_ir_and_basis_reinvestment(self):
+        cohort_a=[f"FA{i:02}11" for i in range(10)]
+        cohort_b=[f"FB{i:02}11" for i in range(10)]
+        all_tickers=cohort_a+cohort_b
+        months=[f"2025-{m:02}" for m in range(1,13)]+["2026-01"]
+        market=[];rank_rows=[]
+        for idx,m in enumerate(months):
+            exec_day=shift_month(date(2025,2,1),idx).isoformat()
+            # Every FII cota appreciates +2%/month AND pays 1% Rendimento (+ 2% Amortizacao in month 5).
+            prices={t:100.*(1.02**idx) for t in all_tickers}
+            dists={t:{"rend_yield":0.01,"amort_yield":0.02 if idx==5 else 0.0} for t in all_tickers}
+            row={"month":m,"signal_date":f"{m}-28","execution_date":exec_day,"prices":prices,
+                 "ibov":100.*(1.008**idx),"xfix11":10.*(1.012**idx),"cdi_factor":1.009 if idx else None}
+            if idx<12:
+                row["distributions"]=dists
+            market.append(row)
+            # Rotate rankings every single month between cohort_a and cohort_b!
+            rank_rows.append({"model":"bazin_fii","month":m,"eligible":10,"picks":cohort_b if idx%2 else cohort_a})
+
+        for weighting in ("linear","equal"):
+            with self.subTest(weighting=weighting):
+                monthly=evaluate("fiis",rank_rows,market,12,10,False,100000.,weighting,rebalance_mode="monthly")
+                hold=evaluate("fiis",rank_rows,market,12,10,False,100000.,weighting,rebalance_mode="buy_and_hold")
+                self.assertEqual(monthly["rebalance_mode"],"monthly")
+                self.assertEqual(hold["rebalance_mode"],"buy_and_hold")
+                self.assertEqual(hold["risk"]["rebalance_mode"],"buy_and_hold")
+                self.assertEqual([b["model"] for b in hold["benchmarks"]],["CDI","IBOV","XFIX11 (proxy IFIX)"])
+                self.assertIsNotNone(hold["benchmarks"][0]["after_tax"])
+
+                m_row=next(r for r in monthly["rows"] if r["model"]=="bazin_fii")
+                h_row=next(r for r in hold["rows"] if r["model"]=="bazin_fii")
+
+                # Monthly mode rotates cohorts every month -> pays turnover fees and 20% IR on appreciated sales.
+                self.assertGreater(m_row["tax"]["rebalance_sales_count"],0)
+                self.assertGreater(m_row["tax"]["total_sales_brl"],0.)
+                self.assertGreater(m_row["tax"]["ir_brl"],0.)
+
+                # Buy & Hold enters ONCE on first D+1 session and makes ZERO rebalance sales over all 12 months.
+                self.assertEqual(h_row["complete_months"],12)
+                self.assertEqual(h_row["tax"]["rebalance_sales_count"],0)
+                self.assertEqual(h_row["tax"]["total_sales_brl"],0.0)
+                self.assertTrue(all(e["sales_brl"]==0.0 for e in h_row["tax"]["ledger"]))
+                self.assertEqual(h_row["tax"]["ir_brl"],0.0)
+
+                # Zero ongoing fee/IR drag after initial entry: net return == after-tax return, and beats monthly turnover!
+                self.assertAlmostEqual(h_row["metrics"]["return_pct"],h_row["tax"]["return_pct"],places=5)
+                self.assertGreater(h_row["metrics"]["return_pct"],m_row["metrics"]["return_pct"])
+                self.assertGreater(h_row["tax"]["return_pct"],m_row["tax"]["return_pct"])
+                self.assertLess(h_row["metrics"]["turnover_annual_pct"],m_row["metrics"]["turnover_annual_pct"])
+
+                # Verify ongoing monthly Rendimento reinvestment into fiscal basis and Amortizacao abatement:
+                # Initial basis = R$ 100,000.00; Rendimento adds to basis, while Amortizacao abates old basis before reinvestment
+                # (so net basis growth equals exempt_income_brl, while final_brl includes price gain + Rendimento + Amortizacao).
+                self.assertGreater(h_row["tax"]["exempt_income_brl"],10000.)
+                self.assertGreater(h_row["tax"]["amortization_brl"],2000.)
+                self.assertAlmostEqual(h_row["tax"]["final_basis_brl"],100000.+h_row["tax"]["exempt_income_brl"],places=1)
+                self.assertGreater(h_row["tax"]["final_brl"],h_row["tax"]["final_basis_brl"])
+
+        # Confirm simulation-level zero costs and zero turnover in months 2..12 for Buy & Hold.
+        ranks_map={r["month"]:r["picks"] for r in rank_rows}
+        sim_hold=simulate(ranks_map,market,1,"retain",0.0013,0,weighting="equal",buy_and_hold=True)
+        sim_gross=simulate(ranks_map,market,1,"retain",0.0,0,weighting="equal",buy_and_hold=True)
+        self.assertEqual(sim_hold["turn"][1:],[0.0]*11)
+        self.assertEqual(sim_hold["costs"][1:],[0.0]*11)
+        for a,b in zip(sim_hold["factors"][1:],sim_gross["factors"][1:]):
+            self.assertAlmostEqual(a,b,places=12)
+
+    def test_buy_and_hold_restricted_to_fiis_and_zero_regression_on_stocks_etfs(self):
+        rows,market=fixture()
+        for bad_kind in ("stocks","etfs"):
+            with self.assertRaises(ValueError):
+                evaluate(bad_kind,rows,market,12,10,rebalance_mode="buy_and_hold")
+            with self.assertRaises(ValueError):
+                load(Mock(),bad_kind,12,10,rebalance_mode="buy_and_hold")
+        with self.assertRaises(ValueError):
+            evaluate("fiis",rows,market,12,10,rebalance_mode="invalid_mode")
+        # Default evaluate("stocks", ...) is bit-for-bit identical to explicit rebalance_mode="monthly".
+        default_res=evaluate("stocks",rows,market,12,10)
+        monthly_res=evaluate("stocks",rows,market,12,10,rebalance_mode="monthly")
+        self.assertEqual(default_res["rows"],monthly_res["rows"])
+        self.assertEqual(default_res["benchmarks"],monthly_res["benchmarks"])
+
 if __name__=="__main__":unittest.main()
 
 
