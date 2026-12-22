@@ -67,6 +67,59 @@
         background: rgba(255, 255, 255, 0.02);
     }
 
+    .mini-table th[data-sort-col] {
+        cursor: pointer;
+        user-select: none;
+        transition: color 0.15s ease, background 0.15s ease;
+    }
+
+    .mini-table th[data-sort-col]:hover {
+        background: rgba(255, 255, 255, 0.03);
+    }
+
+    .sort-header-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+        background: transparent;
+        border: none;
+        padding: 0;
+        font: inherit;
+        text-transform: inherit;
+        letter-spacing: inherit;
+        color: inherit;
+        cursor: pointer;
+        transition: color 0.15s ease;
+    }
+
+    .sort-header-btn.sort-header-right {
+        justify-content: flex-end;
+    }
+
+    .sort-header-btn:hover {
+        color: #e2e8f0;
+    }
+
+    .sort-header-btn:focus-visible {
+        outline: 2px solid #00FF9D;
+        outline-offset: 2px;
+        border-radius: 4px;
+    }
+
+    .mini-table th[aria-sort="descending"] .sort-header-btn,
+    .mini-table th[aria-sort="ascending"] .sort-header-btn {
+        color: #00FF9D;
+    }
+
+    .sort-indicator {
+        font-size: 0.65rem;
+        line-height: 1;
+        min-width: 0.65rem;
+        display: inline-block;
+        color: #00FF9D;
+    }
+
     @keyframes fadeInUp {
         from {
             opacity: 0;
@@ -404,20 +457,42 @@
                         <span>&#128203;</span> Detalhamento de Ativos
                     </div>
                     <div class="overflow-x-auto scrollbar-thin" style="max-height: 420px; overflow-y: auto;">
-                        <table class="w-full mini-table">
+                        <table id="portfolio-assets-table" class="w-full mini-table">
                             <thead class="sticky top-0" style="background: rgba(31,35,41,1);">
                                 <tr>
-                                    <th class="text-left">Ticker</th>
-                                    <th class="text-left">Classe</th>
-                                    <th class="text-left">Carteira</th>
-                                    <th class="text-right">Qtd</th>
-                                    <th class="text-right">Preco Medio</th>
-                                    <th class="text-right">Preco Atual</th>
-                                    <th class="text-right">Investido</th>
-                                    <th class="text-right">Valor Atual</th>
-                                    <th class="text-right">Rentab.</th>
-                                    <th class="text-right">DY</th>
-                                    <th class="text-right">Div. Est.</th>
+                                    <th class="text-left" data-sort-col="ticker" data-sort-type="text" data-col-index="0" aria-sort="none">
+                                        <button type="button" class="sort-header-btn"><span>Ticker</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-left" data-sort-col="classe" data-sort-type="text" data-col-index="1" aria-sort="none">
+                                        <button type="button" class="sort-header-btn"><span>Classe</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-left" data-sort-col="wallet_name" data-sort-type="text" data-col-index="2" aria-sort="none">
+                                        <button type="button" class="sort-header-btn"><span>Carteira</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="quantity" data-sort-type="numeric" data-col-index="3" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>Qtd</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="avg_price" data-sort-type="numeric" data-col-index="4" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>Preco Medio</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="current_price" data-sort-type="numeric" data-col-index="5" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>Preco Atual</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="invested" data-sort-type="numeric" data-col-index="6" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>Investido</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="current_value" data-sort-type="numeric" data-col-index="7" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>Valor Atual</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="gain_pct" data-sort-type="numeric" data-col-index="8" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>Rentab.</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="dy" data-sort-type="numeric" data-col-index="9" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>DY</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
+                                    <th class="text-right" data-sort-col="est_dividends" data-sort-type="numeric" data-col-index="10" aria-sort="none">
+                                        <button type="button" class="sort-header-btn sort-header-right"><span>Div. Est.</span><span class="sort-indicator" aria-hidden="true"></span></button>
+                                    </th>
                                     <th class="text-center">Ações</th>
                                 </tr>
                             </thead>
@@ -483,7 +558,9 @@
     </div>
 </div>
 
+<script src="/static/js/portfolio_table_sort.js"></script>
 <script>
+    let portfolioSortController = null;
     // ===================== CHART.JS SETUP =====================
     Chart.defaults.color = '#9CA3AF';
     Chart.defaults.borderColor = 'rgba(255,255,255,0.05)';
@@ -1011,6 +1088,9 @@
         </tr>`;
         }
         tbody.innerHTML = html;
+        if (portfolioSortController) {
+            portfolioSortController.reapply();
+        }
     }
 
     // ===================== EDIT/DELETE ACTIONS =====================
@@ -1155,6 +1235,11 @@
 
     // ===================== INIT =====================
     window.addEventListener('DOMContentLoaded', () => {
+        if (window.PortfolioTableSort) {
+            portfolioSortController = window.PortfolioTableSort.initPortfolioTableSort(
+                document.getElementById('portfolio-assets-table')
+            );
+        }
         document.getElementById('wallet-create-form').addEventListener('submit',createDashboardWallet);
         for(const id of ['performance-from','performance-to','performance-period'])document.getElementById(id).addEventListener('change',renderPerformance);
         document.getElementById('performance-reset').addEventListener('click',()=>{document.getElementById('performance-from').value='';document.getElementById('performance-to').value='';document.getElementById('performance-period').value='auto';renderPerformance();});
