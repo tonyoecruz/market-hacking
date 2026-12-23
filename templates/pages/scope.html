@@ -252,10 +252,10 @@
                 <!-- ── PROJECTION PANEL ────────────────────────────────────── -->
                 <div id="projection-panel" class="hidden bg-dark-800 border border-gray-700 rounded-2xl p-6">
                     <h3 class="text-base font-bold text-white mb-1">
-                        Simulacao: aportes diarios de <span class="text-primary" id="proj-budget-lbl">R$ 50</span> neste
+                        Simulacao: aportes <span id="proj-freq-word">diarios</span> de <span class="text-primary" id="proj-budget-lbl">R$ 50</span> neste
                         ativo
                     </h3>
-                    <p class="text-xs text-gray-500 mb-5">Simulando compras diarias de <span
+                    <p class="text-xs text-gray-500 mb-5">Simulando compras <span id="proj-freq-sub">diarias</span> de <span
                             id="proj-shares-day">1</span> cota(s) a <span id="proj-price-lbl">—</span></p>
 
                     <!-- Investment summary -->
@@ -417,12 +417,21 @@
 <!-- Chart.js already in base.html -->
 <script>
     let _currentWinner = null;
+    let _renderedItems = [];
     let _budget = 50;
     let _yoloMode = false;
     let _freqMode = 'diario';   // 'diario' | 'mensal'
     let _allocMode = 'unico';   // 'unico' | 'mix'
 
     // ── Helpers ──────────────────────────────────────────────────────────────────
+    function escHtml(v) {
+        return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
     function fmt(v, decimals = 2) {
         if (v == null || isNaN(v)) return '—';
         return 'R$ ' + Number(v).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
@@ -609,6 +618,7 @@
     function renderResults(recs, budget) {
         const list = document.getElementById('candidates-list');
         list.innerHTML = '';
+        _renderedItems = recs.slice();
 
         recs.forEach((r, i) => {
             const rank = i + 1;
@@ -622,7 +632,7 @@
                 <svg class="w-4 h-4 text-primary flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
                 </svg>
-                ${rs}
+                ${escHtml(rs)}
             </li>`
             ).join('');
 
@@ -641,11 +651,11 @@
 
             const actionBtns = `
             <div class="flex gap-2 mt-3">
-                <button onclick="prepareWallet(${JSON.stringify(r).replace(/"/g, '&quot;')})"
+                <button type="button" onclick="prepareWalletByIndex(${i}, this)"
                     class="flex-1 py-2.5 ${isWinner ? 'bg-primary text-dark-900 font-bold' : 'bg-dark-700 border border-gray-600 text-gray-300 font-semibold hover:border-primary hover:text-primary'} rounded-lg transition text-sm">
                     + Adicionar à carteira
                 </button>
-                <a href="${analysisUrl}?analyze=${r.ticker}" target="_blank"
+                <a href="${analysisUrl}?analyze=${encodeURIComponent(r.ticker || '')}" target="_blank"
                     class="premium-only px-4 py-2.5 bg-dark-700 border border-gray-600 text-primary font-semibold rounded-lg hover:border-primary hover:bg-primary/10 transition text-sm flex items-center gap-1.5">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/>
@@ -662,14 +672,14 @@
                 ${medalBadge(rank)}
                 <div class="flex-1 min-w-0">
                     <div class="flex flex-wrap items-center gap-2 mb-1">
-                        <span class="text-xl font-bold text-white">${r.ticker}</span>
+                        <span class="text-xl font-bold text-white">${escHtml(r.ticker)}</span>
                         ${typeTag}
                         ${r.health_grade ? `<span class="px-2 py-0.5 rounded text-xs font-bold ${r.health_grade === 'A' ? 'bg-green-500/20 text-green-400' :
                     r.health_grade === 'B' ? 'bg-blue-500/20 text-blue-400' :
                         r.health_grade === 'C' ? 'bg-yellow-500/20 text-yellow-400' :
                             'bg-red-500/20 text-red-400'
-                    }">Saude ${r.health_grade}</span>` : ''}
-                        <span class="text-gray-400 text-sm truncate">${r.empresa || ''}</span>
+                    }">Saude ${escHtml(r.health_grade)}</span>` : ''}
+                        <span class="text-gray-400 text-sm truncate">${escHtml(r.empresa || '')}</span>
                     </div>
 
                     <!-- Metric pills -->
@@ -721,6 +731,7 @@
     function renderMixPortfolio(portfolio, allResults, budget) {
         const list = document.getElementById('candidates-list');
         list.innerHTML = '';
+        _renderedItems = portfolio.slice();
 
         // Summary card
         const totalAllocated = portfolio.reduce((s, p) => s + p.allocated, 0);
@@ -779,13 +790,13 @@
                 ${medalBadge(i + 1)}
                 <div class="flex-1 min-w-0">
                     <div class="flex flex-wrap items-center gap-2 mb-1">
-                        <span class="text-lg font-bold text-white">${p.ticker}</span>
+                        <span class="text-lg font-bold text-white">${escHtml(p.ticker)}</span>
                         ${typeTag}
-                        ${p.setor ? `<span class="text-xs text-gray-500">${p.setor}</span>` : ''}
+                        ${p.setor ? `<span class="text-xs text-gray-500">${escHtml(p.setor)}</span>` : ''}
                         ${p.health_grade ? `<span class="px-2 py-0.5 rounded text-xs font-bold ${p.health_grade === 'A' ? 'bg-green-500/20 text-green-400' :
                     p.health_grade === 'B' ? 'bg-blue-500/20 text-blue-400' :
                         'bg-yellow-500/20 text-yellow-400'
-                    }">Saude ${p.health_grade}</span>` : ''}
+                    }">Saude ${escHtml(p.health_grade)}</span>` : ''}
                     </div>
                     <div class="flex flex-wrap gap-1.5 mt-1">
                         <span class="px-2 py-0.5 bg-dark-700 rounded-full text-xs text-white font-semibold">${fmt(p.price)}</span>
@@ -804,11 +815,11 @@
                 </div>
             </div>
             <div class="flex gap-2 mt-3">
-                <button onclick="prepareWallet(${JSON.stringify(p).replace(/"/g, '&quot;')})"
+                <button type="button" onclick="prepareWalletByIndex(${i}, this)"
                     class="flex-1 py-2 bg-dark-700 border border-gray-600 text-gray-300 font-semibold rounded-lg hover:border-primary hover:text-primary transition text-sm">
                     + Carteira
                 </button>
-                <a href="${analysisUrl}?analyze=${p.ticker}" target="_blank"
+                <a href="${analysisUrl}?analyze=${encodeURIComponent(p.ticker || '')}" target="_blank"
                     class="premium-only px-4 py-2 bg-dark-700 border border-gray-600 text-primary font-semibold rounded-lg hover:border-primary hover:bg-primary/10 transition text-sm flex items-center gap-1">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/>
@@ -1084,36 +1095,40 @@
     function renderProjection(winner, budget) {
         const dy = winner.dy || 0;
         const price = winner.price || 1;
-        const sharesPerDay = Math.floor(budget / price);
+        const sharesPerDeposit = Math.floor(budget / price);
+        const isMonthly = (_freqMode === 'mensal');
 
-        if (sharesPerDay < 1) {
+        if (sharesPerDeposit < 1) {
             document.getElementById('projection-panel').classList.add('hidden');
             return;
         }
 
-        // How many shares accumulated over time (buying daily)
-        const shares30 = sharesPerDay * 30;
-        const shares180 = sharesPerDay * 180;
-        const shares365 = sharesPerDay * 365;
+        // Respect selected frequency: monthly (1, 6, 12 deposits) vs daily (30, 180, 365 deposits)
+        const deposits30 = isMonthly ? 1 : 30;
+        const deposits180 = isMonthly ? 6 : 180;
+        const deposits365 = isMonthly ? 12 : 365;
+
+        const shares30 = sharesPerDeposit * deposits30;
+        const shares180 = sharesPerDeposit * deposits180;
+        const shares365 = sharesPerDeposit * deposits365;
 
         const invested30 = shares30 * price;
         const invested180 = shares180 * price;
         const invested365 = shares365 * price;
 
-        // Dividends: DY% * invested capital / 12 * months_held
-        // Simplification: each share held for average half the period
-        // More intuitive: total shares * annual div per share * fraction of year
         const annualDivPerShare = (dy / 100) * price;
-
-        // Accumulated dividends: shares bought day 1 earn for whole period,
-        // shares bought last day earn ~0. Average = half.
-        const div30 = shares30 * annualDivPerShare * (30 / 365) * 0.5;
+        const avgHoldFactor30 = isMonthly ? 1.0 : 0.5;
+        const div30 = shares30 * annualDivPerShare * (30 / 365) * avgHoldFactor30;
         const div180 = shares180 * annualDivPerShare * (180 / 365) * 0.5;
         const div365 = shares365 * annualDivPerShare * (365 / 365) * 0.5;
 
         // Header labels
+        const freqWord = document.getElementById('proj-freq-word');
+        const freqSub = document.getElementById('proj-freq-sub');
+        if (freqWord) freqWord.textContent = isMonthly ? 'mensais' : 'diarios';
+        if (freqSub) freqSub.textContent = isMonthly ? 'mensais' : 'diarias';
         document.getElementById('proj-budget-lbl').textContent = fmt(budget);
-        document.getElementById('proj-shares-day').textContent = sharesPerDay;
+        document.getElementById('proj-shares-day').textContent = sharesPerDeposit;
         document.getElementById('proj-price-lbl').textContent = fmt(price);
 
         // Summary cards
@@ -1152,16 +1167,22 @@
         if (old) old.remove();
     }
 
-    function prepareWallet(r) {
+    function prepareWalletByIndex(idx, btnEl) {
+        const item = _renderedItems[idx];
+        if (item) prepareWallet(item, btnEl);
+    }
+
+    function prepareWallet(r, btnEl) {
         _currentWinner = r;
         removeInlineWalletForm();
 
         const today = new Date().toISOString().split('T')[0];
+        const defaultQty = Math.max(1, Number(r.shares || r.shares_buyable || 1) || 1);
 
-        // Build wallet options
+        // Build wallet options safely
         let walletOpts = '';
         _wallets.forEach(w => {
-            walletOpts += `<option value="${w.id}">${w.name}</option>`;
+            walletOpts += `<option value="${escHtml(w.id)}">${escHtml(w.name)}</option>`;
         });
 
         const form = document.createElement('div');
@@ -1169,13 +1190,13 @@
         form.className = 'bg-dark-700 border border-primary/30 rounded-xl p-5 mt-2 space-y-4';
         form.innerHTML = `
         <div class="flex items-center justify-between mb-1">
-            <h4 class="text-sm font-bold text-primary">Adicionar ${r.ticker} à carteira</h4>
-            <button onclick="removeInlineWalletForm()" class="text-gray-500 hover:text-gray-300 text-lg leading-none">&times;</button>
+            <h4 class="text-sm font-bold text-primary">Adicionar ${escHtml(r.ticker)} à carteira</h4>
+            <button type="button" onclick="removeInlineWalletForm()" class="text-gray-500 hover:text-gray-300 text-lg leading-none">&times;</button>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
                 <label class="block text-xs text-gray-500 mb-1">Preco unitario (R$)</label>
-                <input type="number" id="wf-price" value="${r.price}" step="0.01" min="0.01"
+                <input type="number" id="wf-price" value="${Number(r.price) || 0}" step="0.01" min="0.01"
                     class="w-full px-3 py-2 bg-dark-900 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:ring-1 focus:ring-primary">
             </div>
             <div>
@@ -1185,7 +1206,7 @@
             </div>
             <div>
                 <label class="block text-xs text-gray-500 mb-1">Quantidade</label>
-                <input type="number" id="wf-qty" value="1" min="1" step="1"
+                <input type="number" id="wf-qty" value="${defaultQty}" min="1" step="1"
                     class="w-full px-3 py-2 bg-dark-900 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:ring-1 focus:ring-primary">
             </div>
         </div>
@@ -1203,21 +1224,21 @@
                 class="w-full px-3 py-2 bg-dark-900 border border-gray-600 rounded-lg text-white text-sm focus:outline-none focus:ring-1 focus:ring-primary">
         </div>
         <div class="flex items-center gap-3">
-            <button onclick="addToWallet()" class="px-5 py-2.5 bg-primary text-dark-900 font-bold rounded-lg hover:bg-primary/90 transition text-sm">
+            <button type="button" onclick="addToWallet()" class="px-5 py-2.5 bg-primary text-dark-900 font-bold rounded-lg hover:bg-primary/90 transition text-sm">
                 Adicionar
             </button>
             <span id="wf-feedback" class="text-sm hidden"></span>
         </div>
     `;
 
-        // Find the card that was clicked — walk up from the button
-        // Since we call prepareWallet from onclick, we insert after the card in candidates-list
-        const cards = document.querySelectorAll('#candidates-list .candidate-card');
-        let targetCard = null;
-        for (const card of cards) {
-            if (card.textContent.includes(r.ticker)) {
-                targetCard = card;
-                break;
+        let targetCard = btnEl && btnEl.closest ? btnEl.closest('.candidate-card') : null;
+        if (!targetCard) {
+            const cards = document.querySelectorAll('#candidates-list .candidate-card');
+            for (const card of cards) {
+                if (card.textContent.includes(r.ticker)) {
+                    targetCard = card;
+                    break;
+                }
             }
         }
         if (targetCard) {
@@ -1239,10 +1260,11 @@
         if (!_currentWinner) return;
         const selVal = document.getElementById('wf-wallet').value;
         const isNew = selVal === '__new__';
-        const walletId = isNew ? null : selVal;
+        const walletId = isNew ? null : Number(selVal);
         const newWalletName = isNew ? (document.getElementById('wf-new-name').value.trim() || 'Scope — Habito Diario') : null;
-        const qty = parseInt(document.getElementById('wf-qty').value) || 1;
+        const qty = parseFloat(document.getElementById('wf-qty').value) || 1;
         const price = parseFloat(document.getElementById('wf-price').value) || _currentWinner.price;
+        const purchaseDate = document.getElementById('wf-date')?.value || '';
         const fb = document.getElementById('wf-feedback');
 
         try {
@@ -1254,13 +1276,17 @@
                     asset_type: _currentWinner.asset_type,
                     quantity: qty,
                     price: price,
+                    date: purchaseDate,
                     wallet_id: walletId,
                     wallet_name: newWalletName,
                 })
             });
             const data = await res.json();
             fb.classList.remove('hidden', 'text-red-400', 'text-primary');
-            if (data.status === 'success') {
+            if (res.ok && data.status === 'success') {
+                if (data.wallet_id && !_wallets.some(w => Number(w.id) === Number(data.wallet_id))) {
+                    _wallets.push({ id: Number(data.wallet_id), name: data.wallet_name || newWalletName || 'Nova Carteira' });
+                }
                 fb.classList.add('text-primary');
                 fb.textContent = data.message;
                 updateStreak();

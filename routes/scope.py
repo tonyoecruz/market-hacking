@@ -15,13 +15,15 @@ Pipeline:
 
 Note: This is an educational screening tool, not investment advice.
 """
-from fastapi import APIRouter, Request, Depends
+from fastapi import APIRouter, Request, Depends, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
-from routes.auth import get_optional_user
+from routes.auth import get_optional_user, get_current_user_from_cookie
 from database.db_manager import DatabaseManager
 from database.queries import WalletQueries, AssetQueries
 from modules.config import RISKY_TICKERS
+from datetime import date, datetime
+from decimal import Decimal
 import pandas as pd
 import numpy as np
 import logging
@@ -29,12 +31,17 @@ import math
 import json
 
 # ---------------------------------------------------------------------------
-# NaN/Inf safety helpers (JSONResponse chokes on float('nan'))
+# NaN/Inf/Datetime safety helpers (JSONResponse chokes on float('nan'))
 # ---------------------------------------------------------------------------
 
 def _clean(v):
     if v is None:
         return None
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        f = float(v)
+        return None if (math.isnan(f) or math.isinf(f)) else f
     if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
         return None
     if isinstance(v, (np.floating, np.integer)):
@@ -57,6 +64,11 @@ def _safe_dict(d: dict) -> dict:
 
 class _NanSafeEncoder(json.JSONEncoder):
     def default(self, o):
+        if isinstance(o, (datetime, date)):
+            return o.isoformat()
+        if isinstance(o, Decimal):
+            f = float(o)
+            return None if (math.isnan(f) or math.isinf(f)) else f
         if isinstance(o, float) and (math.isnan(o) or math.isinf(o)):
             return None
         if isinstance(o, (np.floating, np.integer)):
@@ -131,9 +143,12 @@ def _filter_and_score_stocks(df: pd.DataFrame, budget: float) -> pd.DataFrame:
         else:
             df[col] = 0.0
 
+    # --- Canonical DY normalization: DB stores decimal ratios (0.08 = 8%) ---
+    df["dy"] = df["dy"] * 100.0
+
     # --- HARD FILTERS (only truly broken data) ---
     if "ticker" in df.columns:
-        df = df[~df["ticker"].str.replace(".SA", "", regex=False).str.upper().isin(_RISKY_SET)]
+        df = df[~df["ticker"].astype(str).str.replace(".SA", "", regex=False).str.upper().isin(_RISKY_SET)]
 
     df = df[(df["price"] > 0) & (df["price"] <= budget)]
     df = df[df["dy"] > 0]                            # must pay some dividend
@@ -214,12 +229,12 @@ def _filter_and_score_fiis(df: pd.DataFrame, budget: float) -> pd.DataFrame:
             df[col] = 0.0
 
     # ── DY NORMALIZATION ──
-    # FII DY may be stored as decimal (0.08 = 8%) — normalize to percentage
-    df["dy"] = df["dy"].apply(lambda x: x * 100 if 0 < x < 1 else x)
+    # Canonical DB DY is stored as decimal ratio (0.08 = 8%) — convert to percentage points
+    df["dy"] = df["dy"] * 100.0
 
     # --- HARD FILTERS (only truly broken data) ---
     if "ticker" in df.columns:
-        df = df[~df["ticker"].str.replace(".SA", "", regex=False).str.upper().isin(_RISKY_SET)]
+        df = df[~df["ticker"].astype(str).str.replace(".SA", "", regex=False).str.upper().isin(_RISKY_SET)]
 
     df = df[(df["price"] > 0) & (df["price"] <= budget)]
     df = df[df["dy"] > 0]                            # must pay some dividend
@@ -304,6 +319,9 @@ def _yolo_score_stocks(df: pd.DataFrame, budget: float) -> pd.DataFrame:
         else:
             df[col] = 0.0
 
+    # Canonical DB DY is stored as decimal ratio (0.08 = 8%)
+    df["dy"] = df["dy"] * 100.0
+
     # Only basic filters: price > 0, within budget, has some DY
     df = df[(df["price"] > 0) & (df["price"] <= budget) & (df["dy"] > 0)]
     if df.empty:
@@ -311,6 +329,7 @@ def _yolo_score_stocks(df: pd.DataFrame, budget: float) -> pd.DataFrame:
 
     # Score = pure DY ranking (highest DY wins)
     df["score"] = _norm(df["dy"]).fillna(0)
+    df["safety_score"] = 0.0
     df["asset_type"] = "Acao"
     return df
 
@@ -323,14 +342,15 @@ def _yolo_score_fiis(df: pd.DataFrame, budget: float) -> pd.DataFrame:
         else:
             df[col] = 0.0
 
-    # DY normalization: decimal (0.08) → percentage (8.0)
-    df["dy"] = df["dy"].apply(lambda x: x * 100 if 0 < x < 1 else x)
+    # Canonical DB DY is stored as decimal ratio (0.08 = 8%)
+    df["dy"] = df["dy"] * 100.0
 
     df = df[(df["price"] > 0) & (df["price"] <= budget) & (df["dy"] > 0)]
     if df.empty:
         return df
 
     df["score"] = _norm(df["dy"]).fillna(0)
+    df["safety_score"] = 0.0
     df["asset_type"] = "FII"
     for col in ["margem", "roic", "liq_corrente", "div_liq_ebitda", "margem_liquida", "roe", "pl"]:
         df[col] = 0
@@ -445,23 +465,42 @@ def _health_grade(safety_score: float) -> str:
 # Routes
 # ---------------------------------------------------------------------------
 
+def _serialize_wallets(raw_wallets) -> list:
+    """Project wallet records to JSON-safe {id, name} dicts for Jinja2 tojson."""
+    out = []
+    for w in raw_wallets or ():
+        if not isinstance(w, dict) or w.get("id") is None or not w.get("name"):
+            continue
+        try:
+            out.append({"id": int(w["id"]), "name": str(w["name"])})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+@router.get("", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/", response_class=HTMLResponse)
 async def scope_page(request: Request, user: dict = Depends(get_optional_user)):
     wallets = []
-    if user:
+    if user and user.get("id") is not None:
         try:
-            wallets = WalletQueries.get_wallets(user["id"]) or []
-        except Exception:
+            wallets = _serialize_wallets(WalletQueries.get_wallets(user["id"]))
+        except Exception as exc:
+            logger.warning("[scope] failed to load wallets: %s", type(exc).__name__)
             wallets = []
     return templates.TemplateResponse(
-        "pages/scope.html",
-        {"request": request, "user": user, "wallets": wallets}
+        request=request,
+        name="pages/scope.html",
+        context={"request": request, "title": "Scope", "user": user, "wallets": wallets},
     )
 
 
-@router.get("/api/debug")
-async def debug_data():
-    """Diagnostic endpoint — shows raw DB data stats to help debug empty results."""
+@router.get("/api/debug", include_in_schema=False)
+async def debug_data(user: dict = Depends(get_current_user_from_cookie)):
+    """Owner-only diagnostic endpoint — shows raw DB data stats."""
+    from modules.bolsai_daily import owner
+    if not owner(user):
+        raise HTTPException(status_code=403, detail="Diagnóstico restrito")
     try:
         stocks_raw = db.get_stocks(market="BR") or []
         fiis_raw = db.get_fiis() or []
@@ -469,12 +508,12 @@ async def debug_data():
         def col_stats(data, col):
             vals = [r.get(col) for r in data]
             non_none = [v for v in vals if v is not None]
-            positives = [v for v in non_none if v > 0]
+            positives = [v for v in non_none if isinstance(v, (int, float)) and v > 0]
             return {
                 "total": len(vals),
                 "non_none": len(non_none),
                 "positives": len(positives),
-                "samples": [round(v, 2) if isinstance(v, float) else v for v in non_none[:8]],
+                "samples": [round(v, 4) if isinstance(v, float) else _clean(v) for v in non_none[:8]],
             }
 
         return _json_response({
@@ -498,8 +537,9 @@ async def debug_data():
                 "liquidezmediadiaria": col_stats(fiis_raw, "liquidezmediadiaria"),
             },
         })
-    except Exception as e:
-        return _json_response({"error": str(e)})
+    except Exception as exc:
+        logger.error("[scope] debug_data failed: %s", type(exc).__name__)
+        return JSONResponse({"error": "Diagnóstico indisponível"}, status_code=503)
 
 
 def _build_mix_portfolio(combined: pd.DataFrame, budget: float) -> list:
@@ -661,13 +701,26 @@ async def recommend(
             return _json_response({"status": "empty", "message": msg})
 
         combined = pd.concat(candidates, ignore_index=True)
-        combined = combined.replace([np.inf, -np.inf], np.nan).fillna(0)
+        text_cols = {"ticker", "empresa", "setor", "segmento", "tipo", "asset_type", "market"}
+        num_cols = [c for c in combined.select_dtypes(include=[np.number]).columns if c not in text_cols]
+        if num_cols:
+            combined[num_cols] = combined[num_cols].replace([np.inf, -np.inf], np.nan).fillna(0)
+        for txt_col, fallback in (("empresa", ""), ("setor", "Outro")):
+            if txt_col in combined.columns:
+                combined[txt_col] = combined[txt_col].where(combined[txt_col].notna(), fallback).astype(str)
+            else:
+                combined[txt_col] = fallback
         combined = combined.sort_values("score", ascending=False)
 
         # Conservative mode: final safety gate — remove grade D assets
         if not yolo:
             combined = combined[combined.get("safety_score", pd.Series(0, index=combined.index)).fillna(0) >= 0.35]
             logger.info(f"[scope] After safety gate (>=0.35): {len(combined)} candidates")
+            if combined.empty:
+                return _json_response({
+                    "status": "empty",
+                    "message": f"Nenhum ativo com nota de segurança suficiente encontrado até R$ {budget:.2f}. Tente aumentar o valor.",
+                })
 
         # ── MIX MODE: build diversified portfolio ──
         if mode == "mix":
@@ -712,9 +765,9 @@ async def recommend(
             "results": results,
         })
 
-    except Exception as e:
-        logger.error(f"[scope] recommend error: {e}", exc_info=True)
-        return _json_response({"status": "error", "message": str(e)})
+    except Exception as exc:
+        logger.error("[scope] recommend error: %s", type(exc).__name__)
+        return _json_response({"status": "error", "message": "Erro interno ao analisar ativos. Tente novamente."})
 
 
 @router.post("/api/add-to-wallet")
@@ -722,58 +775,77 @@ async def add_to_wallet(request: Request, user: dict = Depends(get_optional_user
     """Add a recommended asset to the user's wallet (or create new wallet)."""
     if not user:
         return JSONResponse(
-            {"status": "error", "message": "Faca login para adicionar a carteira."},
+            {"status": "error", "message": "Faça login para adicionar à carteira."},
             status_code=401
         )
 
     try:
         body = await request.json()
-        ticker      = body.get("ticker", "").upper()
-        asset_type  = body.get("asset_type", "Acao")
-        quantity    = int(body.get("quantity", 1))
-        price       = float(body.get("price", 0))
-        wallet_id   = body.get("wallet_id")
-        wallet_name = body.get("wallet_name") or "Scope — Habito Diario"
+        ticker = str(body.get("ticker") or "").strip().upper()
+        try:
+            quantity = float(body.get("quantity", 1))
+            price = float(body.get("price", 0))
+        except (TypeError, ValueError):
+            return JSONResponse({"status": "error", "message": "Quantidade ou preço inválido."}, status_code=400)
 
-        if not ticker or quantity <= 0 or price <= 0:
-            return JSONResponse({"status": "error", "message": "Dados invalidos."})
+        if not math.isfinite(quantity) or not math.isfinite(price) or not ticker or quantity <= 0 or price <= 0:
+            return JSONResponse({"status": "error", "message": "Dados inválidos."}, status_code=400)
 
+        raw_wid = body.get("wallet_id")
+        wallet_id = None
+        if raw_wid not in (None, "", "__new__"):
+            try:
+                wallet_id = int(raw_wid)
+            except (TypeError, ValueError):
+                return JSONResponse({"status": "error", "message": "Carteira inválida."}, status_code=400)
+
+        wallet_name = str(body.get("wallet_name") or "").strip() or "Scope — Habito Diario"
+        purchase_date = str(body.get("date") or body.get("purchase_date") or "").strip() or None
         user_id = user["id"]
+        resolved_wallet_name = wallet_name
 
         # Create new wallet if needed
         if not wallet_id:
             success, msg = WalletQueries.create_wallet(user_id=user_id, name=wallet_name)
             if not success:
-                return JSONResponse({"status": "error", "message": msg})
+                return JSONResponse({"status": "error", "message": msg}, status_code=400)
 
-            # Find the newly created wallet by name
             wallets = WalletQueries.get_wallets(user_id) or []
             for w in wallets:
                 if w.get("name") == wallet_name:
-                    wallet_id = w.get("id")
+                    wallet_id = int(w["id"])
+                    resolved_wallet_name = str(w["name"])
                     break
 
             if not wallet_id:
-                return JSONResponse({"status": "error", "message": "Carteira criada mas nao encontrada. Tente novamente."})
+                return JSONResponse({"status": "error", "message": "Carteira criada mas não encontrada. Tente novamente."}, status_code=500)
+        else:
+            wallets = WalletQueries.get_wallets(user_id) or []
+            matched = next((w for w in wallets if int(w.get("id", -1)) == wallet_id), None)
+            if not matched:
+                return JSONResponse({"status": "error", "message": "Carteira não encontrada."}, status_code=404)
+            resolved_wallet_name = str(matched["name"])
 
-        # Add asset to wallet
+        # Add asset to wallet (with selected purchase date)
         success, msg = AssetQueries.add_to_wallet(
             user_id=user_id,
             ticker=ticker,
             quantity=quantity,
             price=price,
             wallet_id=wallet_id,
+            purchase_date=purchase_date,
         )
 
         if not success:
-            return JSONResponse({"status": "error", "message": msg})
+            return JSONResponse({"status": "error", "message": msg}, status_code=400)
 
         return JSONResponse({
             "status": "success",
-            "message": f"{ticker} adicionado a carteira '{wallet_name}' com sucesso!",
-            "wallet_id": wallet_id,
+            "message": f"{ticker} adicionado à carteira '{resolved_wallet_name}' com sucesso!",
+            "wallet_id": int(wallet_id),
+            "wallet_name": resolved_wallet_name,
         })
 
-    except Exception as e:
-        logger.error(f"[scope] add-to-wallet error: {e}", exc_info=True)
-        return JSONResponse({"status": "error", "message": str(e)})
+    except Exception as exc:
+        logger.error("[scope] add-to-wallet error: %s", type(exc).__name__)
+        return JSONResponse({"status": "error", "message": "Não foi possível adicionar o ativo à carteira."}, status_code=500)
