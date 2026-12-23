@@ -610,7 +610,7 @@ class WalletQueries:
             _lock_user(conn,user_id)
             conn.execute(text("""INSERT INTO public.wallets(user_id,name) VALUES(:uid,'Principal')
                 ON CONFLICT(user_id,name) DO NOTHING"""),{"uid":user_id})
-            return [dict(r) for r in conn.execute(text("""SELECT id,name,created_at FROM public.wallets
+            return [dict(r) for r in conn.execute(text("""SELECT id,name,created_at::text AS created_at FROM public.wallets
                 WHERE user_id=:uid ORDER BY (name='Principal') DESC,id"""),{"uid":user_id}).mappings()]
 
     @staticmethod
