@@ -177,7 +177,7 @@ def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=
         # If the reference path is unchanged, there are no transactions.
         if not h:
             failed=True;h={};basis={};loss=0.;factors.append(None);continue
-        dists=market[i].get("distributions") if kind=="fiis" and isinstance(market[i],dict) else None
+        dists=market[i].get("distributions") if kind in ("fiis","etfs") and isinstance(market[i],dict) else None
         exempt_income=0.;amort_total=0.
         if isinstance(dists,dict):
             nxt={};next_basis={};amort_tax_total=0.;amort_excess_total=0.;step_ok=True
@@ -205,7 +205,7 @@ def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=
                     loss-=offset
                     amort_tax=(amort_excess-offset)*rate
                 net_amort=amort_brl-amort_tax
-                new_val=v*(float(b)/float(a))+rend_brl+net_amort
+                new_val=(v*float(b)/float(a)) if (rend_brl==0. and net_amort==0.) else (v*(float(b)/float(a))+rend_brl+net_amort)
                 if not positive(new_val):
                     step_ok=False;break
                 nxt[t]=new_val
@@ -226,7 +226,7 @@ def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=
                 failed=True;h={};basis={};loss=0.;factors.append(None);continue
         h=nxt;factors.append(sum(h.values())/old)
         entry={"month":str(market[i].get("execution_date") or market[i]["month"])[:7],"sales_brl":round(sold,2),"realized_gain_brl":round(gain,2),"ir_brl":round(tax,2),"loss_carry_brl":round(loss,2),"exempt":exempt}
-        if kind=="fiis":
+        if kind in ("fiis","etfs"):
             entry["exempt_income_brl"]=round(exempt_income,2)
             entry["amortization_brl"]=round(amort_total,2)
         ledger.append(entry)
@@ -242,7 +242,7 @@ def tax_simulation(path,market,start,kind,fee,stock_exemption=False,initial_brl=
          "rebalance_sales_count":sales_count,
          "total_sales_brl":total_sales,
          "ledger":ledger}
-    if kind=="fiis":
+    if kind in ("fiis","etfs"):
         out["exempt_income_brl"]=round(sum(e.get("exempt_income_brl",0.) for e in ledger),2) if complete else None
         out["amortization_brl"]=round(sum(e.get("amortization_brl",0.) for e in ledger),2) if complete else None
     return out
@@ -451,7 +451,7 @@ def point_coverage(points,market,cdi,ibov):
 
 def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0,sectors=None,rebalance_mode="monthly"):
     if weighting not in ("linear","equal") or type(sector_cap) is not int or not 0<=sector_cap<=10 or (sector_cap and kind!="stocks"):raise ValueError("invalid risk options")
-    if rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind!="fiis"):raise ValueError("invalid rebalance mode")
+    if rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind not in ("fiis","etfs")):raise ValueError("invalid rebalance mode")
     if not positive(initial_brl) or not isinstance(stock_exemption,bool):raise ValueError("invalid tax parameters")
     if kind not in MODELS or months not in (3,12,36,60) or spread_bps not in (5,10,15):raise ValueError("invalid parameters")
     hold=rebalance_mode=="buy_and_hold"
@@ -543,12 +543,14 @@ def evaluate(kind,rank_rows,market,months=12,spread_bps=10,stock_exemption=False
         xfix=[float(b.get("xfix11"))/float(a.get("xfix11")) if positive(a.get("xfix11")) and positive(b.get("xfix11")) else None for a,b in zip(market,market[1:])]
         xf=xfix[start:]
         benchmarks.append({"model":"XFIX11 (proxy IFIX)","ticker":"XFIX11","points":line(xf,window),"metrics":metrics(xf,bench,ib)})
-    has_fii_tr=kind=="fiis" and any(isinstance(r.get("distributions"),dict) for r in market[start:-1])
-    total_return_audit=("ATENÇÃO — FIIs usam adjusted_close para base/splits + proventos não ajustados (DIVIDENDS por ex_date) com guarda contra dupla contagem quando adj != close; não constitui certificação fiscal independente."
-        if has_fii_tr else "ATENÇÃO — série ajustada do fornecedor não homologada.")
+    has_dist_tr=kind in ("fiis","etfs") and any(isinstance(r.get("distributions"),dict) for r in market[start:-1])
+    total_return_audit=(f"ATENÇÃO — {'FIIs' if kind=='fiis' else 'ETFs'} usam adjusted_close para base/splits + proventos não ajustados (DIVIDENDS por ex_date) com guarda contra dupla contagem quando adj != close; não constitui certificação fiscal independente."
+        if has_dist_tr else "ATENÇÃO — série ajustada do fornecedor não homologada.")
     limitations=["Resultados bruto, após custos e estimativa após IR sobre vendas realizadas. Capital inicial configurável; sem liquidação final. Preços ajustados são proxies, não custo fiscal certificado; proventos, IRRF e operações externas não são apurados.","Sharpe de excesso mensal sobre CDI (desvio padrão dos excessos); alpha de Jensen anualizado por regressão de excessos mensais; diferença acumulada também informada.","IA seleciona dois modelos distintos e frequência/troca por Sharpe dos seis meses anteriores; combina duas carteiras com pesos iguais e mantém os dez maiores pesos agregados, renormalizados. Aquecimento não entra no ranking integral.","Sem dados diários: volatilidade/drawdown mensais. CDI bruto ou líquido simulado no resgate a cada data efetiva; IBOV é índice sem tributação. IR das estratégias sobre vendas realizadas, sem liquidação final.","Rebalanceamento padrão mensal com retenção; peso igualitário restaura 10% por ativo no rebalanceamento, pagando custos sobre diferenças. Trava setorial usa classificação atual, não histórica, exclui setores desconhecidos e bloqueia carteiras sem dez elegíveis. Magic Formula e Greenblatt pertencem à mesma família na IA. A matriz não elege vencedor retrospectivo.","Cobertura parcial: cada lacuna encerra um segmento; o próximo rebalanceamento executável inicia novo capital a 0%, sem retorno ou imposto encadeado entre segmentos. As referências são calculadas separadamente em cada subjanela e não entram na classificação integral."]
     if hold:
-        limitations.append("Modo Buy & Hold (exclusivo FIIs): carteira montada uma única vez na primeira execução D+1 elegível, sem vendas de rebalanceamento nem custos/IR de giro mensal; rendimentos isentos reinvestidos somam ao custo fiscal (basis) e amortizações abatem o basis, com marcação a mercado no encerramento.")
+        limitations.append("Modo Buy & Hold (ETFs): carteira montada uma única vez na primeira execução D+1 elegível, sem vendas de rebalanceamento nem custos/IR de 15% por giro mensal; proventos distribuídos reinvestidos somam ao custo fiscal (basis), com marcação a mercado no encerramento."
+            if kind=="etfs" else
+            "Modo Buy & Hold (FIIs): carteira montada uma única vez na primeira execução D+1 elegível, sem vendas de rebalanceamento nem custos/IR de 20% por giro mensal; rendimentos isentos reinvestidos somam ao custo fiscal (basis) e amortizações abatem o basis, com marcação a mercado no encerramento.")
     from modules.quant_provenance import comparison_provenance
     return {"status":"EXPLORATORY_ONLY","publication_allowed":False,"kind":kind,"rebalance_mode":rebalance_mode,"available_months":available,"months":months,
         "provenance":comparison_provenance(market,rank_rows,sectors),
@@ -588,7 +590,7 @@ def load_stock_ranks(conn,rank_sql,batches):
 def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=False,initial_brl=100000.,weighting="linear",sector_cap=0,rebalance_mode="monthly"):
     from sqlalchemy import text
     if kind not in MODELS or execution_mode not in ("proxy","d1"):raise ValueError("unknown kind or execution mode")
-    if rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind!="fiis"):raise ValueError("invalid rebalance mode")
+    if rebalance_mode not in ("monthly","buy_and_hold") or (rebalance_mode!="monthly" and kind not in ("fiis","etfs")):raise ValueError("invalid rebalance mode")
     from modules.quant_provenance import evidence_manifest
     with engine.begin() as c:
         c.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
@@ -617,7 +619,7 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
         if kind=="stocks" and execution_mode=="d1":
             tickers=sorted(set(tickers)|{"IVVB11"}|{t for r in ranks for t in (r["picks"] or [])[:10]})
         market_sql=(ROOT/"quant_market.sql").read_text().replace("SELECT c.month,c.ibov", "SELECT c.month,c.d AS valuation_date,c.ibov")
-        if kind=="etfs":market_sql=market_sql.replace("interval '13 months'","interval '37 months'")
+        if kind=="etfs":market_sql=market_sql.replace("interval '13 months'","interval '44 months'")
         if kind=="stocks":
             boundary="date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo')"
             market_sql=market_sql.replace(boundary+"-interval '13 months'","CAST(:batch_start AS date)").replace(boundary,"CAST(:batch_end AS date)")
@@ -632,6 +634,14 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
                     WHERE dataset='DIVIDENDS' AND ticker=ANY(:tickers)"""),{"tickers":tickers}).all())
                 xfix_mp=mp_rows.pop("XFIX11",None)
                 market=attach_fii_proxy_evidence(market,mp_rows,div_rows,xfix_mp)
+            elif kind=="etfs" and tickers:
+                from modules.quant_execution_evidence import attach_etf_proxy_evidence
+                div_rows=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
+                    WHERE dataset='DIVIDENDS' AND ticker=ANY(:tickers)"""),{"tickers":tickers}).all())
+                if div_rows:
+                    mp_rows=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
+                        WHERE dataset='MONTHLY_PRICE' AND ticker=ANY(:tickers)"""),{"tickers":sorted(div_rows)}).all())
+                    market=attach_etf_proxy_evidence(market,mp_rows,div_rows)
         else:
             from modules.quant_execution_evidence import build_market
             exec_tickers=sorted(set(tickers)|{"XFIX11"}) if kind=="fiis" else tickers
@@ -654,6 +664,11 @@ def load(engine,kind,months,spread_bps,execution_mode="proxy",stock_exemption=Fa
                 div_rows=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
                     WHERE dataset='DIVIDENDS' AND ticker=ANY(:tickers)"""),{"tickers":tickers}).all())
                 market=attach_fii_d1_evidence(market,ibov_cal,evidence,div_rows,xfix_exec)
+            elif kind=="etfs" and tickers:
+                from modules.quant_execution_evidence import attach_etf_d1_evidence
+                div_rows=dict(c.execute(text("""SELECT ticker,payload FROM scope3_market_internal.bolsai_pro_evidence
+                    WHERE dataset='DIVIDENDS' AND ticker=ANY(:tickers)"""),{"tickers":tickers}).all())
+                market=attach_etf_d1_evidence(market,ibov_cal,evidence,div_rows)
         manifest=evidence_manifest(c)
     if execution_mode=="d1":
         if len(market)<2 or any(month_index(b["month"])-month_index(a["month"])!=1 for a,b in zip(market,market[1:])) or not signals or market[-1]["month"]!=signals[-1][:7]:

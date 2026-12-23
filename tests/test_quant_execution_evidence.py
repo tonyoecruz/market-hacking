@@ -1,6 +1,6 @@
 import unittest
 from datetime import date
-from modules.quant_execution_evidence import compact,execution,build_market,fii_interval_distributions,attach_fii_d1_evidence,attach_fii_proxy_evidence
+from modules.quant_execution_evidence import compact,execution,build_market,fii_interval_distributions,attach_fii_d1_evidence,attach_fii_proxy_evidence,attach_etf_d1_evidence,attach_etf_proxy_evidence
 
 def fixture(ticker,dates,volume=1000):
     return compact({"ticker":ticker,"prices":[{"trade_date":d,"close":100,"adjusted_close":99,"traded_amount":volume} for d in dates]},ticker,date(2025,8,1),date(2025,10,1))
@@ -84,5 +84,43 @@ class ExecutionEvidenceTests(unittest.TestCase):
         attach_fii_proxy_evidence(proxy,mp,divs,xmp)
         self.assertEqual([r.get("xfix11") for r in proxy],["10","10.4"])
         self.assertAlmostEqual(proxy[0]["distributions"]["HGLG11"]["rend_yield"],0.0099,places=6)
+
+    def test_etf_distributions_dividendo_and_rendimento_with_double_count_guard(self):
+        payments=[
+            {"ex_date":"2025-09-10","value_per_share":"0.80","type":"Dividendo","adjusted":"false"},
+            {"ex_date":"2025-09-25","value_per_share":"0.20","type":"Rendimento","adjusted":"false"},
+            {"ex_date":"2025-09-20","value_per_share":"0.50","type":"Dividendo","adjusted":"true"},
+        ]
+        # Default FII mode ignores type="Dividendo"; ETF mode (include_dividends=True) includes both.
+        fii_only=fii_interval_distributions("2025-09-01","2025-10-01","100","100","101","101",payments)
+        self.assertAlmostEqual(fii_only["rend_yield"],0.002,places=8)
+        etf_dist=fii_interval_distributions("2025-09-01","2025-10-01","100","100","101","101",payments,include_dividends=True)
+        self.assertFalse(etf_dist["double_count_guarded"])
+        self.assertAlmostEqual(etf_dist["rend_yield"],0.01,places=8)
+        # Double-count guard blocks cash addition if adjusted_close already absorbed the distribution.
+        guarded=fii_interval_distributions("2025-09-01","2025-10-01","100","99","101","101",payments,include_dividends=True)
+        self.assertTrue(guarded["double_count_guarded"])
+        self.assertEqual(guarded["rend_yield"],0.0)
+
+        calendar=fixture("IBOV",["2025-08-29","2025-09-01","2025-09-30","2025-10-01"],0)
+        ndiv=compact({"ticker":"NDIV11","prices":[
+            {"trade_date":"2025-08-29","close":100,"adjusted_close":100,"traded_amount":500000},
+            {"trade_date":"2025-09-01","close":100,"adjusted_close":100,"traded_amount":500000},
+            {"trade_date":"2025-09-30","close":101,"adjusted_close":101,"traded_amount":500000},
+            {"trade_date":"2025-10-01","close":102,"adjusted_close":102,"traded_amount":500000},
+        ]},"NDIV11",date(2025,8,1),date(2025,10,1))
+        divs={"NDIV11":{"payments":payments}}
+        market=build_market(calendar,{"NDIV11":ndiv},["2025-08-29","2025-09-30"],{"2025-09-30":"0.05","2025-10-01":"0.05"})
+        attach_etf_d1_evidence(market,calendar,{"NDIV11":ndiv},divs)
+        self.assertNotIn("xfix11",market[0])
+        self.assertAlmostEqual(market[0]["distributions"]["NDIV11"]["rend_yield"],0.01,places=8)
+
+        proxy=[{"month":"2025-08","valuation_date":"2025-08-29","prices":{"NDIV11":100}},
+               {"month":"2025-09","valuation_date":"2025-09-30","prices":{"NDIV11":101}}]
+        mp={"NDIV11":{"ticker":"NDIV11","monthly":[{"date":"2025-08-29","close":"100","adjusted_close":"100"},
+                                                   {"date":"2025-09-30","close":"101","adjusted_close":"101"}]}}
+        attach_etf_proxy_evidence(proxy,mp,divs)
+        self.assertNotIn("xfix11",proxy[0])
+        self.assertAlmostEqual(proxy[0]["distributions"]["NDIV11"]["rend_yield"],0.01,places=8)
 
 if __name__=="__main__":unittest.main()

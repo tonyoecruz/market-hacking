@@ -800,20 +800,163 @@ class QuantTests(unittest.TestCase):
         for a,b in zip(sim_hold["factors"][1:],sim_gross["factors"][1:]):
             self.assertAlmostEqual(a,b,places=12)
 
-    def test_buy_and_hold_restricted_to_fiis_and_zero_regression_on_stocks_etfs(self):
+    def test_buy_and_hold_restricted_for_stocks_and_zero_regression(self):
         rows,market=fixture()
-        for bad_kind in ("stocks","etfs"):
-            with self.assertRaises(ValueError):
-                evaluate(bad_kind,rows,market,12,10,rebalance_mode="buy_and_hold")
-            with self.assertRaises(ValueError):
-                load(Mock(),bad_kind,12,10,rebalance_mode="buy_and_hold")
         with self.assertRaises(ValueError):
-            evaluate("fiis",rows,market,12,10,rebalance_mode="invalid_mode")
+            evaluate("stocks",rows,market,12,10,rebalance_mode="buy_and_hold")
+        with self.assertRaises(ValueError):
+            load(Mock(),"stocks",12,10,rebalance_mode="buy_and_hold")
+        for kind in ("fiis","etfs"):
+            with self.assertRaises(ValueError):
+                evaluate(kind,rows,market,12,10,rebalance_mode="invalid_mode")
         # Default evaluate("stocks", ...) is bit-for-bit identical to explicit rebalance_mode="monthly".
         default_res=evaluate("stocks",rows,market,12,10)
         monthly_res=evaluate("stocks",rows,market,12,10,rebalance_mode="monthly")
         self.assertEqual(default_res["rows"],monthly_res["rows"])
         self.assertEqual(default_res["benchmarks"],monthly_res["benchmarks"])
+
+    def test_etf_buy_and_hold_zero_turnover_ir_ndiv11_basis_and_continuous_12m_36m_coverage(self):
+        core_a=["NDIV11","BOVA11","IVVB11","PIBB11","B5P211","IRFM11","SPXI11","IMAB11","WRLD11","DIVO11"]
+        core_b=["NDIV11","NASD11","GOLD11","SMAL11","ACWI11","XINA11","EURP11","IB5M11","BRAX11","XFIX11"]
+        all_etfs=sorted(set(core_a)|set(core_b))
+        # 44 boundaries (43 return intervals: 2023-04 .. 2026-11) cover both 12m and 36m + 7m D+1 walk-forward warmup.
+        start_month=date(2023,4,1)
+        market=[];rank_rows=[]
+        for idx in range(44):
+            m_date=shift_month(start_month,idx)
+            exec_date=shift_month(m_date,1)
+            m=m_date.isoformat()[:7]
+            prices={t:100.*((1.014 if t in core_a else 1.012)**idx) for t in all_etfs}
+            dists={t:{"rend_yield":0.008 if t=="NDIV11" else 0.0,"amort_yield":0.0} for t in all_etfs}
+            row={"month":m,"signal_date":(exec_date-timedelta(days=1)).isoformat(),
+                 "execution_date":exec_date.isoformat(),"prices":prices,
+                 "ibov":100.*(1.008**idx),"cdi_factor":1.009 if idx else None}
+            if idx<43:
+                row["distributions"]=dists
+            market.append(row)
+            # Rotate rankings across months so monthly mode incurs turnover and 15% capital-gains IR,
+            # while Buy & Hold holds the initial D+1 basket continuously without sales.
+            rank_rows.extend([
+                {"model":"boglehead","month":m,"eligible":20,"picks":core_b if idx%2 else core_a},
+                {"model":"sharpe","month":m,"eligible":20,"picks":core_a if idx%2 else core_b},
+                {"model":"momentum","month":m,"eligible":20,"picks":list(reversed(core_a if idx%3 else core_b))},
+                {"model":"renda_etf","month":m,"eligible":20,"picks":core_a if idx%4 else core_b},
+                {"model":"estrategia_ia","month":m,"eligible":20,"picks":core_b if idx%3 else core_a},
+            ])
+
+        for window_months in (12,36):
+            with self.subTest(months=window_months):
+                # Pass initial_brl=20000 and stock_exemption=True to verify ETFs NEVER receive R$ 20k stock exemption on sales.
+                monthly=evaluate("etfs",rank_rows,market,window_months,10,True,20000.,"equal",rebalance_mode="monthly")
+                hold=evaluate("etfs",rank_rows,market,window_months,10,True,20000.,"equal",rebalance_mode="buy_and_hold")
+                self.assertEqual(hold["status"],"EXPLORATORY_ONLY")
+                self.assertEqual(hold["rebalance_mode"],"buy_and_hold")
+                self.assertEqual([b["model"] for b in hold["benchmarks"]],["CDI","IBOV"])
+
+                m_idx={r["model"]:r for r in monthly["rows"]}
+                h_idx={r["model"]:r for r in hold["rows"]}
+                for model_name in ("boglehead","sharpe","momentum","renda_etf","estrategia_ia_legado","estrategia_ia"):
+                    with self.subTest(months=window_months,model=model_name):
+                        hr=h_idx[model_name]
+                        mr=m_idx[model_name]
+                        # Continuous full-window coverage (12/12 and 36/36, single segment, no split!).
+                        self.assertEqual(hr["complete_months"],window_months)
+                        self.assertEqual(mr["complete_months"],window_months)
+                        self.assertIsNotNone(hr["metrics"])
+                        self.assertIsNotNone(hr["tax_metrics"])
+                        for basis_key in ("net","gross","tax"):
+                            cov=hr["coverage"][basis_key]
+                            self.assertIsNotNone(cov)
+                            self.assertEqual(cov["months"],window_months)
+                            self.assertNotIn("segments",cov)
+
+                        # Buy & Hold: zero rebalance sales, zero 15% turnover IR, NDIV11 dividends reinvested in basis.
+                        self.assertEqual(hr["tax"]["rebalance_sales_count"],0)
+                        self.assertEqual(hr["tax"]["total_sales_brl"],0.0)
+                        self.assertEqual(hr["tax"]["ir_brl"],0.0)
+                        self.assertTrue(all(e["sales_brl"]==0.0 for e in hr["tax"]["ledger"]))
+                        self.assertGreater(hr["tax"]["exempt_income_brl"],0.0)
+                        self.assertAlmostEqual(hr["tax"]["final_basis_brl"],20000.+hr["tax"]["exempt_income_brl"],places=1)
+                        self.assertAlmostEqual(hr["metrics"]["return_pct"],hr["tax"]["return_pct"],places=5)
+
+                        # Monthly mode rotates cohorts -> pays 15% IR (no R$ 20k stock exemption even when sales <= R$ 20k).
+                        self.assertGreater(mr["tax"]["rebalance_sales_count"],0)
+                        self.assertGreater(mr["tax"]["ir_brl"],0.0)
+                        self.assertTrue(all(not e["exempt"] for e in mr["tax"]["ledger"]))
+                        self.assertGreater(hr["tax"]["return_pct"],mr["tax"]["return_pct"])
+
+    def test_etf_sql_ranks_contract_d1_load_and_ui_default_buy_and_hold(self):
+        from pathlib import Path
+        from modules.quant_execution_evidence import compact
+        sql=(ROOT/"quant_etfs_ranks.sql").read_text(encoding="utf-8")
+        for expected_model in ("'boglehead'","'sharpe'","'momentum'","'renda_etf'","'estrategia_ia'"):
+            self.assertIn(expected_model,sql)
+        self.assertIn("FROM public.etfs e WHERE e.market='BR'",sql)
+        self.assertIn("interval '44 months'",sql)
+        self.assertIn("dataset='EXECUTION_SESSIONS'",sql)
+        self.assertIn("dataset='DIVIDENDS'",sql)
+        self.assertIn("NDIV11",sql)
+        # Confirm quant_stocks_ranks.sql and VALID filter remain untouched.
+        stock_sql=(ROOT/"quant_stocks_ranks.sql").read_text(encoding="utf-8")
+        self.assertIn("AND s.payload->>'accounting_status' = 'VALID'",stock_sql)
+
+        # Confirm UI pre-selects Buy & Hold for both FIIs and ETFs while keeping Stocks locked to monthly.
+        js=(Path(__file__).resolve().parents[1]/"static/js/quant_comparison.js").read_text(encoding="utf-8")
+        self.assertIn('const canHold=btn.dataset.kind==="fiis"||btn.dataset.kind==="etfs";',js)
+        self.assertIn('rebalanceMode.value=canHold?"buy_and_hold":"monthly";rebalanceMode.disabled=!canHold;',js)
+
+        # End-to-end D+1 load() test for ETFs in Buy & Hold mode.
+        tickers=["NDIV11","BOVA11","IVVB11","PIBB11","B5P211","IRFM11","SPXI11","IMAB11","WRLD11","DIVO11"]
+        months=[f"2025-{m:02}" for m in range(1,13)]+["2026-01"]+["2026-02"]
+        def make_hist(t,step):
+            pts=[]
+            for idx,m in enumerate(months):
+                v=step(idx)
+                pts.extend([{"trade_date":f"{m}-02","close":v,"adjusted_close":v,"traded_amount":500000},
+                            {"trade_date":f"{m}-28","close":v,"adjusted_close":v,"traded_amount":500000}])
+            return compact({"ticker":t,"prices":pts},t,date(2025,1,1),date(2026,2,28))
+        cal=make_hist("IBOV",lambda i:100+i)
+        assets={t:make_hist(t,lambda i:100.*(1.01**i)) for t in tickers}
+        divs={"NDIV11":{"payments":[{"ex_date":f"{months[i+1]}-15","value_per_share":"0.75","type":"Dividendo","adjusted":"false"} for i in range(12)]}}
+        ranks=[{"model":mdl,"month":m,"eligible":15,"picks":tickers}
+               for mdl in ("boglehead","sharpe","momentum","renda_etf","estrategia_ia")
+               for m in months[:13]]
+        benchmark={"monthly":[{"date":f"{m}-28"} for m in months[:13]]}
+        rates=[]
+        for m in months:
+            rates.extend([(f"{m}-02","0.04"),(f"{m}-28","0.04")])
+        conn=Mock();engine=Mock()
+        engine.begin.return_value.__enter__=Mock(return_value=conn)
+        engine.begin.return_value.__exit__=Mock(return_value=False)
+        def execute(statement,params=None):
+            s=str(statement);res=Mock()
+            if "WITH catalog(ticker" in s:
+                res.mappings.return_value.all.return_value=ranks
+            elif "dataset='EXECUTION_SESSIONS'" in s:
+                self.assertEqual(params,{"tickers":sorted(tickers)})
+                res.all.return_value=[("IBOV",cal),*assets.items()]
+            elif "dataset='MONTHLY_BENCHMARK'" in s:
+                res.scalar.return_value=benchmark
+            elif "financial_reference_rates" in s:
+                res.all.return_value=rates
+            elif "dataset='DIVIDENDS'" in s:
+                self.assertEqual(params,{"tickers":sorted(tickers)})
+                res.all.return_value=list(divs.items())
+            else:
+                res.mappings.return_value.all.return_value=[]
+            return res
+        conn.execute.side_effect=execute
+        with patch("modules.quant_provenance.evidence_manifest",return_value={}):
+            out=load(engine,"etfs",12,10,execution_mode="d1",rebalance_mode="buy_and_hold")
+        self.assertEqual(out["status"],"EXPLORATORY_ONLY")
+        self.assertEqual(out["rebalance_mode"],"buy_and_hold")
+        self.assertEqual([b["model"] for b in out["benchmarks"]],["CDI","IBOV"])
+        for mdl in ("boglehead","sharpe","momentum","renda_etf","estrategia_ia_legado"):
+            r=next(x for x in out["rows"] if x["model"]==mdl)
+            self.assertEqual(r["complete_months"],12)
+            self.assertEqual(r["tax"]["rebalance_sales_count"],0)
+            self.assertEqual(r["tax"]["ir_brl"],0.0)
+            self.assertGreater(r["tax"]["exempt_income_brl"],0.0)
 
 if __name__=="__main__":unittest.main()
 

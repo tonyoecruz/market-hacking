@@ -109,11 +109,12 @@ def build_market(calendar,assets,signal_dates,rates):
 
 SPLIT_RATIO_TOLERANCE = Decimal("0.000001")
 AMORTIZATION_TYPES = frozenset({"amortizacao", "amortização"})
+ETF_INCOME_TYPES = frozenset({"rendimento", "dividendo"})
 
 
 def fii_interval_distributions(start_date, end_date, start_close, start_adj,
-                               end_close, end_adj, payments):
-    """Compute FII cash yields over (start_date, end_date] by ex_date.
+                               end_close, end_adj, payments, *, include_dividends=False):
+    """Compute cash yields over (start_date, end_date] by ex_date.
 
     Keep adjusted_close as the price/split base. Only add unadjusted DIVIDENDS
     when the vendor adjustment ratio (adjusted_close / close) is invariant across
@@ -155,7 +156,7 @@ def fii_interval_distributions(start_date, end_date, start_close, start_adj,
         if not amount.is_finite() or amount <= 0:
             continue
         kind = str(item.get("type") or "").strip()
-        if kind == "Rendimento":
+        if (kind.lower() in ETF_INCOME_TYPES) if include_dividends else (kind == "Rendimento"):
             rend += amount
         elif kind.lower() in AMORTIZATION_TYPES:
             amort += amount
@@ -251,6 +252,87 @@ def attach_fii_proxy_evidence(market, monthly_prices=None, dividends=None, xfix_
                     series[d0]["close"], series[d0]["adjusted_close"],
                     series[d1]["close"], series[d1]["adjusted_close"],
                     payments,
+                )
+        market[i]["distributions"] = dists
+    return market
+
+
+def attach_etf_d1_evidence(market, calendar, assets, dividends=None):
+    """Attach unadjusted ETF cash distributions (e.g. NDIV11) over D+1 intervals with double-count guard."""
+    if not market or not calendar or calendar.get("ticker") != "IBOV":
+        return market
+    dividends = dividends or {}
+    session_quotes = []
+    for row in market:
+        signal = row.get("signal_date")
+        per_asset = {}
+        if signal:
+            for ticker, asset in (assets or {}).items():
+                if not isinstance(asset, dict) or asset.get("ticker") != ticker:
+                    continue
+                q = execution(calendar, asset, signal)
+                if q is not None:
+                    per_asset[ticker] = q
+        session_quotes.append(per_asset)
+    for i in range(len(market) - 1):
+        d0 = market[i].get("execution_date")
+        d1 = market[i + 1].get("execution_date")
+        if not d0 or not d1:
+            continue
+        q0 = session_quotes[i]
+        q1 = session_quotes[i + 1]
+        dists = {}
+        for ticker in set(q0) & set(q1):
+            payload = dividends.get(ticker)
+            payments = payload.get("payments") if isinstance(payload, dict) else None
+            dists[ticker] = fii_interval_distributions(
+                d0, d1,
+                q0[ticker]["close"], q0[ticker]["adjusted_close"],
+                q1[ticker]["close"], q1[ticker]["adjusted_close"],
+                payments,
+                include_dividends=True,
+            )
+        market[i]["distributions"] = dists
+    return market
+
+
+def attach_etf_proxy_evidence(market, monthly_prices=None, dividends=None):
+    """Attach unadjusted ETF cash distributions over month-end intervals in proxy mode."""
+    if not market:
+        return market
+    monthly_prices = monthly_prices or {}
+    dividends = dividends or {}
+    indexed = {}
+    for ticker, payload in monthly_prices.items():
+        if not isinstance(payload, dict) or payload.get("ticker") != ticker:
+            continue
+        series = {}
+        for item in payload.get("monthly") or ():
+            if not isinstance(item, dict) or not item.get("date"):
+                continue
+            try:
+                day = str(item["date"])[:10]
+                date.fromisoformat(day)
+                series[day] = {"close": price(item.get("close")), "adjusted_close": price(item.get("adjusted_close"))}
+            except ValueError:
+                continue
+        indexed[ticker] = series
+    for i in range(len(market) - 1):
+        d0 = str(market[i].get("valuation_date") or "")[:10]
+        d1 = str(market[i + 1].get("valuation_date") or "")[:10]
+        if not d0 or not d1 or d1 <= d0:
+            continue
+        dists = {}
+        for ticker, series in indexed.items():
+            if d0 in series and d1 in series:
+                payload = dividends.get(ticker)
+                payments = payload.get("payments") if isinstance(payload, dict) else None
+                dists[ticker] = fii_interval_distributions(
+                    d0, d1,
+                    series[d0]["close"], series[d0]["adjusted_close"],
+                    series[d1]["close"], series[d1]["adjusted_close"],
+                    payments,
+                    include_dividends=True,
                 )
         market[i]["distributions"] = dists
     return market
