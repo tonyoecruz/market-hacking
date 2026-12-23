@@ -33,5 +33,7 @@ class MarketChartTests(unittest.TestCase):
             markup=(ROOT/"templates"/"pages"/(page+".html")).read_text(encoding="utf-8")
             self.assertEqual(markup.count('{% include "components/market_chart.html" %}'),1)
 
+from tests.test_scope import ScopeTests  # noqa: F401 — run Scope regression tests after jinja2 install in CI
+
 if __name__=="__main__":
     unittest.main()

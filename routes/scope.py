@@ -701,8 +701,9 @@ async def recommend(
             return _json_response({"status": "empty", "message": msg})
 
         combined = pd.concat(candidates, ignore_index=True)
-        num_cols = combined.select_dtypes(include=[np.number]).columns
-        if len(num_cols):
+        text_cols = {"ticker", "empresa", "setor", "segmento", "tipo", "asset_type", "market"}
+        num_cols = [c for c in combined.select_dtypes(include=[np.number]).columns if c not in text_cols]
+        if num_cols:
             combined[num_cols] = combined[num_cols].replace([np.inf, -np.inf], np.nan).fillna(0)
         for txt_col, fallback in (("empresa", ""), ("setor", "Outro")):
             if txt_col in combined.columns:

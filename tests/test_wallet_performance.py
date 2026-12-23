@@ -315,8 +315,5 @@ assert.strictEqual(delRef.getAttribute("onclick"), "deleteAsset('BOVA11')");
         self.assertEqual(run.returncode, 0, run.stderr or run.stdout)
 
 
-from tests.test_scope import ScopeTests  # noqa: F401 — run Scope regression tests in CI
-
-
 if __name__ == "__main__":
     unittest.main()

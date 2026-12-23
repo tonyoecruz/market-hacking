@@ -111,7 +111,22 @@ class ScopeTests(unittest.TestCase):
                 {"id": 1, "name": "Principal", "created_at": datetime(2026, 12, 23, 10, 30, 0)},
                 {"id": 2, "name": "Scope — Habito Diario", "created_at": datetime(2026, 12, 23, 11, 0, 0)},
             ]
-            req = SimpleNamespace(url=SimpleNamespace(path="/scope/"))
+            try:
+                from starlette.requests import Request as StarletteRequest
+                req = StarletteRequest({
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "GET",
+                    "scheme": "https",
+                    "path": "/scope/",
+                    "raw_path": b"/scope/",
+                    "query_string": b"",
+                    "headers": [],
+                    "client": ("127.0.0.1", 12345),
+                    "server": ("scope3.com.br", 443),
+                })
+            except ModuleNotFoundError:
+                req = SimpleNamespace(url=SimpleNamespace(path="/scope/"))
             user = {"id": 42, "username": "antonio", "plan_name": "Pro"}
             resp = asyncio.run(scope.scope_page(req, user=user))
             self.assertEqual(resp.status_code, 200)
