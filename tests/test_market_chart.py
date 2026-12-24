@@ -34,6 +34,7 @@ class MarketChartTests(unittest.TestCase):
             self.assertEqual(markup.count('{% include "components/market_chart.html" %}'),1)
 
 from tests.test_scope import ScopeTests  # noqa: F401 — run Scope regression tests after jinja2 install in CI
+from tests.test_renda_fixa import RendaFixaTests  # noqa: F401 — run Renda Fixa strategy tests after jinja2 install in CI
 
 if __name__=="__main__":
     unittest.main()
