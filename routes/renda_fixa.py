@@ -27,6 +27,7 @@ templates = Jinja2Templates(directory="templates")
 # ══════════════════════════════════════════════════════════════════════════════
 # PAGE ROUTE
 # ══════════════════════════════════════════════════════════════════════════════
+@router.get("", response_class=HTMLResponse)
 @router.get("/", response_class=HTMLResponse)
 async def renda_fixa_page(
     request: Request,
@@ -34,12 +35,13 @@ async def renda_fixa_page(
 ):
     """Render Fixed Income page"""
     return templates.TemplateResponse(
-        "pages/renda_fixa.html",
-        {
+        request=request,
+        name="pages/renda_fixa.html",
+        context={
             "request": request,
             "user": user,
-            "page_title": "Renda Fixa"
-        }
+            "page_title": "Renda Fixa",
+        },
     )
 
 
@@ -105,10 +107,11 @@ async def get_rendafixa_data_estrategia(
 # LEGACY API ENDPOINTS (kept for backward compatibility)
 # ══════════════════════════════════════════════════════════════════════════════
 @router.get("/api/top-opportunities")
-async def get_top_opportunities():
-    """Get Top Fixed Income opportunities ranked by score"""
+async def get_top_opportunities(show_high_risk: bool = False):
+    """Get Top Fixed Income opportunities ranked by score (filtered by risk)"""
     opportunities = FixedIncomeManager.get_top_opportunities()
-    return {"opportunities": opportunities}
+    safe_opportunities = filter_opportunities(opportunities, show_high_risk=show_high_risk)
+    return {"opportunities": safe_opportunities}
 
 
 @router.post("/api/analyze")
@@ -120,28 +123,50 @@ async def analyze_fixed_income(
     product_type = body.get("type", "CDB")
     issuer = body.get("issuer", "")
     rate_val = body.get("rate_val", 0)
-    rate_type = body.get("rate_type", "Pos-fixado")
+    rate_type = body.get("rate_type", "Pós-fixado")
     maturity = body.get("maturity", "")
     liquidity = body.get("liquidity", "")
     safety_rating = body.get("safety_rating", "FGC Garantido")
     score = body.get("score", 0)
 
+    is_exempt = (
+        str(product_type).strip().upper() in {"LCI", "LCA", "CRI", "CRA", "DEB. INCENTIVADA", "LCD"}
+        or "isento" in str(rate_type).lower()
+    )
+    rt_lower = str(rate_type).lower()
+    is_ipca = "ipca" in rt_lower or "infla" in rt_lower
+    is_pre = not is_ipca and ("pré" in rt_lower or "pre" in rt_lower)
+
     # Build analysis text based on product details
-    rate_text = ""
-    if rate_type == "Pré-fixado":
-        rate_text = f"{rate_val}% a.a. pré-fixado"
-    elif rate_type == "Isento":
+    if is_ipca:
+        rate_text = f"IPCA + {rate_val}% a.a." + (" (isento de IR)" if is_exempt else "")
+    elif is_pre:
+        rate_text = f"{rate_val}% a.a. pré-fixado" + (" (isento de IR)" if is_exempt else "")
+    elif is_exempt:
         rate_text = f"{rate_val}% do CDI (isento de IR)"
     else:
         rate_text = f"{rate_val}% do CDI"
 
-    risk_level = "baixo" if score > 150 else ("médio" if score > 100 else "alto")
+    safety_lower = str(safety_rating).lower()
+    if "tesouro" in safety_lower:
+        safety_bullet = "Garantia Soberana do Tesouro Nacional (menor risco de crédito do mercado doméstico)"
+    elif "fgc" in safety_lower and "sem fgc" not in safety_lower:
+        safety_bullet = f"{safety_rating} protege até R$ 250.000 por CPF/conglomerado financeiro (teto global de R$ 1 milhão a cada 4 anos)"
+    else:
+        safety_bullet = f"{safety_rating} — título de crédito privado sem cobertura do FGC; exige atenção à qualidade de crédito do emissor"
 
-    analysis = f"""📊 Análise: {product_type} do {issuer}
+    is_high_rate = (
+        (is_ipca and isinstance(rate_val, (int, float)) and rate_val >= 7.0)
+        or (is_pre and isinstance(rate_val, (int, float)) and rate_val >= 13.5)
+        or (not is_ipca and not is_pre and isinstance(rate_val, (int, float)) and rate_val >= 110)
+    )
+    rate_analysis = "acima da média de mercado para a categoria" if is_high_rate else "dentro da faixa de mercado para o perfil de risco"
+
+    analysis = f"""📊 Análise: {product_type} — {issuer}
 
 💰 Rentabilidade: {rate_text}
 
-Este produto oferece uma rentabilidade {{rate_analysis}}.
+Este produto oferece uma rentabilidade {rate_analysis}.
 
 📅 Vencimento: {maturity}
 ⚡ Liquidez: {liquidity}
@@ -149,21 +174,16 @@ Este produto oferece uma rentabilidade {{rate_analysis}}.
 ⭐ Score SCOPE3: {score}
 
 🔑 Pontos Principais:
-• {"Produto isento de Imposto de Renda — aplicavel a prazos de ate 2-3 anos" if rate_type == "Isento" else "Incide tabela regressiva de IR (de 22,5% ate 15% ao ano)"}
-• {"Liquidez diária permite resgatar a qualquer momento" if liquidity == "Diária" else f"Prazo de carência de {liquidity} antes do resgate"}
-• {safety_rating} protege até R$ 250.000 por CPF/instituição
-• {"Rentabilidade acima de 110% CDI — patamar historicamente elevado" if isinstance(rate_val, (int, float)) and rate_val >= 110 else "Rentabilidade dentro da faixa de mercado para o perfil de risco"}
+• {"Produto isento de Imposto de Renda para Pessoa Física" if is_exempt else "Incide tabela regressiva de IR (de 22,5% até 15% conforme o prazo)"}
+• {"Liquidez diária permite resgatar antes do vencimento" if "diária" in str(liquidity).lower() or "diaria" in str(liquidity).lower() else f"Condição de liquidez: {liquidity}"}
+• {safety_bullet}
+• {"Taxa competitiva dentro da estratégia selecionada" if is_high_rate else "Rentabilidade compatível com o nível de segurança do emissor"}
 
 ⚠️ Observações:
-• Compare sempre com o CDI atual (≈ 13,75% a.a.) para avaliar o retorno real
-• Renda Fixa não elimina o risco de liquidez antes do vencimento
-• Diversifique entre instituições para manter a cobertura do FGC
-""".replace(
-        "{rate_analysis}",
-        "muito acima da média do mercado" if isinstance(rate_val, (int, float)) and rate_val >= 120 else
-        "acima da média do mercado" if isinstance(rate_val, (int, float)) and rate_val >= 110 else
-        "dentro da média de mercado"
-    )
+• Títulos IPCA+ e Pré-fixados sofrem marcação a mercado em caso de resgate antecipado
+• Avalie sempre a equivalência líquida após IR antes de comparar produtos tributados e isentos
+• Diversifique entre emissores e indexadores conforme seu horizonte de investimento
+"""
 
     try:
         # Try AI analysis if available

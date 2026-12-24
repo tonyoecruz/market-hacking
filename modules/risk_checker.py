@@ -66,52 +66,81 @@ _BCB_REGIME_ESPECIAL_URL = (
     "Regimes?$format=json&$top=500"
 )
 
-# Cache duration: 24 hours (86400 seconds)
+# Cache duration: 24 hours on success, 15 minutes on network/API failure
 _bcb_cache: Dict = {
     "data": None,
     "timestamp": 0,
     "ttl": 86400,
+    "failure_ttl": 900,
+    "current_ttl": 86400,
 }
 
 
 def _normalize(name: str) -> str:
     """Normalize issuer name for matching."""
-    return name.lower().strip().replace("s.a.", "").replace("s/a", "").replace("ltda", "").strip()
+    if not name:
+        return ""
+    return (
+        str(name)
+        .lower()
+        .strip()
+        .replace("s.a.", "")
+        .replace("s/a", "")
+        .replace("ltda", "")
+        .strip()
+    )
+
+
+def _matches_blacklist_entry(normalized_issuer: str, bl_entry: str) -> bool:
+    """Safe normalized matching avoiding empty or generic single-word bank false positives."""
+    if not normalized_issuer or not bl_entry:
+        return False
+    if bl_entry in normalized_issuer:
+        return True
+    if len(normalized_issuer) >= 5 and normalized_issuer != "banco" and normalized_issuer in bl_entry:
+        return True
+    return False
 
 
 def _fetch_bcb_blacklist() -> Set[str]:
     """
     Fetch the list of institutions under special regimes from BCB.
     Returns a set of normalized institution names.
-    Falls back gracefully on any error.
+    Falls back gracefully on any error and caches negative lookups briefly
+    so unavailable external endpoints never stall per-item filtering.
     """
     now = time.time()
 
     # Return cached if fresh
-    if _bcb_cache["data"] is not None and (now - _bcb_cache["timestamp"]) < _bcb_cache["ttl"]:
+    active_ttl = _bcb_cache.get("current_ttl", _bcb_cache["ttl"])
+    if _bcb_cache["data"] is not None and (now - _bcb_cache["timestamp"]) < active_ttl:
         return _bcb_cache["data"]
 
     try:
         logger.info("[risk_checker] Fetching BCB regime especial data...")
-        resp = requests.get(_BCB_REGIME_ESPECIAL_URL, timeout=10)
+        resp = requests.get(_BCB_REGIME_ESPECIAL_URL, timeout=2.5)
         resp.raise_for_status()
         data = resp.json()
 
         names = set()
         for item in data.get("value", []):
             nome = item.get("NomeInstituicao", "") or item.get("Nome", "")
-            if nome:
-                names.add(_normalize(nome))
+            norm = _normalize(nome)
+            if len(norm) >= 4 and norm != "banco":
+                names.add(norm)
 
         _bcb_cache["data"] = names
         _bcb_cache["timestamp"] = now
+        _bcb_cache["current_ttl"] = _bcb_cache["ttl"]
         logger.info(f"[risk_checker] BCB data loaded: {len(names)} institutions under special regimes")
         return names
 
     except Exception as e:
         logger.warning(f"[risk_checker] BCB API unavailable ({e}). Using local blacklist only.")
-        # Return empty set — will fall through to local blacklist
-        return set()
+        _bcb_cache["data"] = set()
+        _bcb_cache["timestamp"] = now
+        _bcb_cache["current_ttl"] = _bcb_cache.get("failure_ttl", 900)
+        return _bcb_cache["data"]
 
 
 def check_issuer_risk(issuer_name: str, risk_score: int = 1) -> str:
@@ -128,21 +157,23 @@ def check_issuer_risk(issuer_name: str, risk_score: int = 1) -> str:
         'normal'      — safe to display
     """
     normalized = _normalize(issuer_name)
+    if not normalized:
+        return "alto_risco" if risk_score >= 4 else "normal"
 
     # 1. Check local blacklist — LIQUIDADAS (instant, always works)
     for bl_name in _BLACKLIST_LIQUIDADAS:
-        if bl_name in normalized or normalized in bl_name:
+        if _matches_blacklist_entry(normalized, bl_name):
             return "liquidada"
 
     # 2. Check BCB data — REGIME ESPECIAL (fetched & cached)
     bcb_names = _fetch_bcb_blacklist()
     for bcb_name in bcb_names:
-        if bcb_name in normalized or normalized in bcb_name:
+        if _matches_blacklist_entry(normalized, bcb_name):
             return "liquidada"
 
     # 3. Check local blacklist — ALTO RISCO
     for bl_name in _BLACKLIST_ALTO_RISCO:
-        if bl_name in normalized or normalized in bl_name:
+        if _matches_blacklist_entry(normalized, bl_name):
             return "alto_risco"
 
     # 4. Risk score heuristic — risk_score >= 4 = alto risco

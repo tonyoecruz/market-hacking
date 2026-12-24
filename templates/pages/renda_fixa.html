@@ -44,6 +44,8 @@
                             </div>
                         </div>
                     </label>
+                    <span id="risk-filtered-count"
+                        class="hidden px-2 py-0.5 bg-amber-500/20 text-amber-400 rounded text-xs font-medium"></span>
                     <span class="text-sm text-gray-400">Produtos: <strong id="stock-count"
                             class="text-primary text-lg">0</strong></span>
                 </div>
@@ -136,14 +138,19 @@
     </div>
 </div>
 
-<script src="/static/js/calc_rendafixa.js"></script>
+<script src="/static/js/calc_rendafixa.js?v=20261223-rf1"></script>
 
 <script>
     let currentStrategy = null;
     let showHighRisk = false;
     const STRATEGIES = RF_STRATEGIES;
 
-    window.addEventListener('DOMContentLoaded', () => { renderStrategyCards(); });
+    window.addEventListener('DOMContentLoaded', () => {
+        renderStrategyCards();
+        if (STRATEGIES.length > 0) {
+            selectStrategy(STRATEGIES[0].id);
+        }
+    });
 
     function onRiskToggle() {
         const toggle = document.getElementById('risk-toggle');
@@ -163,7 +170,14 @@
     }
 
     function selectStrategy(strategyId) {
-        if (!strategyId) return;
+        if (!strategyId) {
+            currentStrategy = null;
+            const descEl = document.getElementById('strategy-dropdown-desc');
+            if (descEl) descEl.textContent = '';
+            document.getElementById('results').classList.add('hidden');
+            document.getElementById('empty-state').classList.remove('hidden');
+            return;
+        }
         currentStrategy = strategyId;
         const strat = STRATEGIES.find(s => s.id === strategyId);
         const dd = document.getElementById('strategy-dropdown');
@@ -190,7 +204,8 @@
         document.getElementById('refresh-btn').disabled = true;
 
         try {
-            const res = await fetch(`/renda-fixa/api/data-estrategia?strategy=${sid}&show_high_risk=${showHighRisk}`);
+            const res = await fetch(`/renda-fixa/api/data-estrategia?strategy=${encodeURIComponent(sid)}&show_high_risk=${showHighRisk}`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             if (data.status === 'success') {
                 if (strat) {
@@ -203,13 +218,15 @@
                 renderRankingTable(data.ranking, sid);
                 renderCaveats(data.caveats || []);
 
-                // Update risk filtered count
+                // Update risk filtered count safely
                 const rfCount = document.getElementById('risk-filtered-count');
-                if (data.risk_filtered > 0) {
-                    rfCount.textContent = `${data.risk_filtered} produto(s) filtrado(s)`;
-                    rfCount.classList.remove('hidden');
-                } else {
-                    rfCount.classList.add('hidden');
+                if (rfCount) {
+                    if (data.risk_filtered > 0) {
+                        rfCount.textContent = `${data.risk_filtered} alto risco ocultado(s)`;
+                        rfCount.classList.remove('hidden');
+                    } else {
+                        rfCount.classList.add('hidden');
+                    }
                 }
                 document.getElementById('results').classList.remove('hidden');
                 showToast(`${strat?.name || sid}: ${data.ranking.length} produto(s)`, 'success');
@@ -217,6 +234,7 @@
                 document.getElementById('empty-state').classList.remove('hidden');
             }
         } catch (err) {
+            console.error('[renda-fixa] loadData failed:', err);
             showToast('Erro ao carregar dados.', 'error');
             document.getElementById('empty-state').classList.remove('hidden');
         } finally {
@@ -248,8 +266,12 @@
         tbody.innerHTML = items.map((item, idx) => {
             const pos = idx + 1;
             const posColor = pos <= 3 ? 'text-amber-400 font-bold' : 'text-gray-500';
-            const typeColor = (item.type || '').toUpperCase() === 'LCI' || (item.type || '').toUpperCase() === 'LCA'
-                ? 'text-green-400' : 'text-white';
+            const upperType = (item.type || '').toUpperCase();
+            const typeColor = ['LCI', 'LCA', 'CRI', 'CRA', 'DEB. INCENTIVADA'].includes(upperType)
+                ? 'text-green-400'
+                : upperType.startsWith('TESOURO')
+                    ? 'text-emerald-300'
+                    : 'text-white';
 
             return `
             <tr class="hover:bg-dark-700/60 transition-colors cursor-pointer" onclick="analyzeProduct(${idx})">
@@ -285,27 +307,37 @@
         document.getElementById('analysis-modal').classList.remove('hidden');
         document.body.style.overflow = 'hidden';
 
-        const rateText = item.rate_type === 'Pré-fixado'
-            ? `${fmtNum(item.rate_val, 1)}% a.a.`
-            : item.rate_type === 'Isento'
-                ? `${fmtNum(item.rate_val, 1)}% do CDI (isento IR)`
-                : `${fmtNum(item.rate_val, 1)}% do CDI`;
+        const isExempt = Boolean(item._is_exempt) || ['LCI', 'LCA', 'CRI', 'CRA', 'DEB. INCENTIVADA'].includes((item.type || '').toUpperCase());
+        const rtLower = (item.rate_type || '').toLowerCase();
+        const isIpca = rtLower.includes('ipca') || rtLower.includes('infla');
+        const isPre = !isIpca && (rtLower.includes('pré') || rtLower.includes('pre'));
 
-        const isExempt = ['LCI', 'LCA', 'CRI', 'CRA'].includes((item.type || '').toUpperCase());
+        const rateText = isIpca
+            ? `IPCA + ${fmtNum(item.rate_val, 1)}% a.a.${isExempt ? ' (isento IR)' : ''}`
+            : isPre
+                ? `${fmtNum(item.rate_val, 1)}% a.a.${isExempt ? ' (isento IR)' : ''}`
+                : isExempt
+                    ? `${fmtNum(item.rate_val, 1)}% do CDI (isento IR)`
+                    : `${fmtNum(item.rate_val, 1)}% do CDI`;
+
         const exemptBadge = isExempt
             ? '<span class="px-2 py-0.5 bg-green-500/20 text-green-400 rounded text-xs font-semibold">Isento IR</span>'
             : '<span class="px-2 py-0.5 bg-yellow-500/20 text-yellow-400 rounded text-xs font-semibold">Tributado</span>';
 
-        const grossEquiv = item._taxa_bruta_equiv
+        const equivSuffix = isIpca ? '% (IPCA+)' : isPre ? '% a.a.' : '% CDI';
+        const grossEquiv = item._taxa_bruta_equiv != null
             ? `<div class="bg-dark-700 rounded-lg p-3 text-center">
                     <p class="text-gray-400 text-xs mb-1">Taxa Bruta Equiv.</p>
-                    <p class="text-green-400 font-bold text-lg">${fmtNum(item._taxa_bruta_equiv, 1)}%</p>
+                    <p class="text-green-400 font-bold text-lg">${fmtNum(item._taxa_bruta_equiv, 1)}${equivSuffix}</p>
                </div>` : '';
 
-        const aliquotaInfo = item._aliquota_ir != null
+        const aliquotaLabel = isExempt
+            ? `Isento (0%${item._aliquota_ir_ref != null ? ' · ref. ' + fmtNum(item._aliquota_ir_ref, 1) + '%' : ''})`
+            : `${fmtNum(item._aliquota_ir, 1)}%`;
+        const aliquotaInfo = (isExempt || item._aliquota_ir != null)
             ? `<div class="bg-dark-700 rounded-lg p-3 text-center">
                     <p class="text-gray-400 text-xs mb-1">Alíquota IR</p>
-                    <p class="text-white font-bold text-lg">${fmtNum(item._aliquota_ir, 1)}%</p>
+                    <p class="${isExempt ? 'text-green-400' : 'text-white'} font-bold text-lg">${aliquotaLabel}</p>
                </div>` : '';
 
         document.getElementById('modal-content').innerHTML = `

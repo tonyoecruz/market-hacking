@@ -1,161 +1,341 @@
 """
 Fixed Income (Renda Fixa) Analysis Module
-Analyzes and ranks current Fixed Income opportunities (CDB, LCI, LCA) based on market data.
+Analyzes and ranks Fixed Income opportunities across all SCOPE3 strategy profiles:
+  - Reserva de Emergência (Pós-fixado CDI / Tesouro Selic com liquidez diária)
+  - Ganho Real (IPCA+ longo prazo > 3 anos)
+  - Trava de Preço (Pré-fixado 1–5 anos)
+  - Duelo Tributário (Equivalência Gross-Up entre tributados e isentos de IR)
 """
+from datetime import date, timedelta
 import logging
-from typing import List, Dict
+from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+_EXEMPT_PRODUCT_TYPES = {
+    "LCI",
+    "LCA",
+    "CRI",
+    "CRA",
+    "DEB. INCENTIVADA",
+    "DEBÊNTURE INCENTIVADA",
+    "DEBENTURE INCENTIVADA",
+    "LCD",
+}
+
+
 class FixedIncomeManager:
     """
-    Manages Fixed Income data, scraping (simulated or real), and ranking.
+    Manages Fixed Income catalog, normalization, and risk-adjusted scoring.
     """
 
     @staticmethod
-    def get_top_opportunities() -> List[Dict]:
+    def get_top_opportunities(reference_date: Optional[date] = None) -> List[Dict]:
         """
-        Returns a curated list of Top 10 Fixed Income opportunities.
-        In a real scenario, this would scrape aggregators like Youbbo or bank sites.
-        Here we analyze based on current Selic (approx 10.75% -> 11.25% scenario) and realistic market rates.
+        Returns a structured catalog of Fixed Income opportunities covering
+        all 4 Renda Fixa strategies with dynamic future maturities anchored
+        to `reference_date` (defaults to today) so maturities never decay.
         """
-        
-        # ⚠️ BLACKLIST — NUNCA incluir estas instituições:
-        # - Banco Master → Em processo de LIQUIDAÇÃO JUDICIAL
-        # - Caruana Financeira → Alto risco, problemas regulatórios
-        # Sempre verificar a situação regulatória do emissor antes de incluir.
-        
-        # Simulated "Live" Market Data
-        # Base CDI assumption: ~11.15% (just an example for calculation if needed)
-        
+        ref = reference_date or date.today()
+
+        def _mat(days_ahead: int) -> str:
+            return (ref + timedelta(days=days_ahead)).isoformat()
+
+        # ⚠️ BLACKLIST REGULATÓRIA — NUNCA incluir instituições liquidadas (ex.: Banco Master).
+        # Emissores menores de risco elevado (score 4) são incluídos apenas para filtragem
+        # explícita via toggle "Alto Risco" (ocultos por padrão pelo risk_checker).
         opportunities = [
+            # ── 1. Liquidez Diária / Reserva de Emergência (Pós-fixado CDI & Selic) ──
+            {
+                "type": "CDB",
+                "issuer": "Banco Sofisa",
+                "rate_type": "Pós-fixado",
+                "rate_val": 110.0,
+                "maturity": _mat(730),
+                "min_investment": 1.00,
+                "risk_score": 2,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "Diária",
+            },
+            {
+                "type": "CDB",
+                "issuer": "Banco Daycoval",
+                "rate_type": "Pós-fixado",
+                "rate_val": 107.0,
+                "maturity": _mat(730),
+                "min_investment": 1000.00,
+                "risk_score": 2,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "Diária",
+            },
+            {
+                "type": "CDB",
+                "issuer": "PagBank",
+                "rate_type": "Pós-fixado",
+                "rate_val": 105.0,
+                "maturity": _mat(730),
+                "min_investment": 1.00,
+                "risk_score": 2,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "Diária",
+            },
+            {
+                "type": "CDB",
+                "issuer": "Banco Inter",
+                "rate_type": "Pós-fixado",
+                "rate_val": 102.0,
+                "maturity": _mat(1095),
+                "min_investment": 1.00,
+                "risk_score": 1,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "Diária",
+            },
+            {
+                "type": "CDB",
+                "issuer": "Itaú Unibanco",
+                "rate_type": "Pós-fixado",
+                "rate_val": 100.0,
+                "maturity": _mat(1095),
+                "min_investment": 1.00,
+                "risk_score": 1,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "Diária",
+            },
+            {
+                "type": "Tesouro Selic",
+                "issuer": "Tesouro Nacional",
+                "rate_type": "Pós-fixado",
+                "rate_val": 100.0,
+                "maturity": _mat(1460),
+                "min_investment": 150.00,
+                "risk_score": 1,
+                "safety_rating": "Tesouro Soberano",
+                "liquidity": "D+1 (Diária)",
+            },
+            {
+                "type": "CDB",
+                "issuer": "Banco Arbi",
+                "rate_type": "Pós-fixado",
+                "rate_val": 113.0,
+                "maturity": _mat(730),
+                "min_investment": 500.00,
+                "risk_score": 4,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "Diária",
+            },
+            # ── 2. Pós-fixado Prazo Fechado & Isentos (% CDI — Duelo Tributário) ──
+            {
+                "type": "CDB",
+                "issuer": "Banco Pine",
+                "rate_type": "Pós-fixado",
+                "rate_val": 119.0,
+                "maturity": _mat(760),
+                "min_investment": 1000.00,
+                "risk_score": 3,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "No Vencimento",
+            },
             {
                 "type": "CDB",
                 "issuer": "BTG Pactual",
-                "rate_type": "Pos-fixado",
-                "rate_val": 118.0, # % CDI
-                "maturity": "2027-05-15",
+                "rate_type": "Pós-fixado",
+                "rate_val": 116.0,
+                "maturity": _mat(540),
                 "min_investment": 1000.00,
-                "risk_score": 2, # 1-5 (1=safest, 5=riskiest)
+                "risk_score": 2,
                 "safety_rating": "FGC Garantido",
-                "liquidity": "No Vencimento"
+                "liquidity": "No Vencimento",
             },
             {
                 "type": "LCA",
                 "issuer": "Banco ABC",
                 "rate_type": "Isento",
-                "rate_val": 94.0, # % CDI (equivalent to ~121% CDB taxable)
-                "maturity": "2027-11-20",
+                "rate_val": 96.0,
+                "maturity": _mat(540),
                 "min_investment": 1000.00,
                 "risk_score": 2,
                 "safety_rating": "FGC Garantido",
-                "liquidity": "90 dias"
-            },
-            {
-                "type": "CDB",
-                "issuer": "Banco Sofisa",
-                "rate_type": "Pos-fixado",
-                "rate_val": 110.0,
-                "maturity": "2027-08-10",
-                "min_investment": 1.00,
-                "risk_score": 1,
-                "safety_rating": "FGC Garantido",
-                "liquidity": "Diária"
-            },
-            {
-                "type": "LCI",
-                "issuer": "Banco Inter",
-                "rate_type": "Isento",
-                "rate_val": 88.0,
-                "maturity": "2027-08-15",
-                "min_investment": 50.00,
-                "risk_score": 1,
-                "safety_rating": "FGC Garantido",
-                "liquidity": "90 dias"
-            },
-            {
-                "type": "CDB",
-                "issuer": "PagBank",
-                "rate_type": "Pos-fixado",
-                "rate_val": 105.0,
-                "maturity": "2027-06-01",
-                "min_investment": 1.00,
-                "risk_score": 1,
-                "safety_rating": "FGC Garantido",
-                "liquidity": "Diária"
-            },
-            {
-                "type": "CDB",
-                "issuer": "C6 Bank",
-                "rate_type": "Pré-fixado",
-                "rate_val": 12.5, # % a.a.
-                "maturity": "2028-01-01",
-                "min_investment": 100.00,
-                "risk_score": 2,
-                "safety_rating": "FGC Garantido",
-                "liquidity": "No Vencimento"
+                "liquidity": "Após 270 dias",
             },
             {
                 "type": "LCI",
                 "issuer": "Bradesco",
                 "rate_type": "Isento",
-                "rate_val": 90.0,
-                "maturity": "2027-12-10",
+                "rate_val": 93.0,
+                "maturity": _mat(300),
                 "min_investment": 500.00,
                 "risk_score": 1,
                 "safety_rating": "FGC Garantido",
-                "liquidity": "90 dias"
-            },
-            {
-                "type": "CDB",
-                "issuer": "Banco Pine",
-                "rate_type": "Pos-fixado",
-                "rate_val": 118.0,
-                "maturity": "2027-05-15",
-                "min_investment": 1000.00,
-                "risk_score": 3,
-                "safety_rating": "FGC Garantido",
-                "liquidity": "No Vencimento"
+                "liquidity": "No Vencimento",
             },
             {
                 "type": "LCI",
-                "issuer": "Caixa Economica",
+                "issuer": "Banco Inter",
                 "rate_type": "Isento",
-                "rate_val": 85.0,
-                "maturity": "2027-10-01",
+                "rate_val": 92.0,
+                "maturity": _mat(450),
+                "min_investment": 50.00,
+                "risk_score": 1,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "Após 360 dias",
+            },
+            {
+                "type": "LCI",
+                "issuer": "Caixa Econômica",
+                "rate_type": "Isento",
+                "rate_val": 91.0,
+                "maturity": _mat(760),
                 "min_investment": 500.00,
                 "risk_score": 1,
                 "safety_rating": "FGC Garantido",
-                "liquidity": "90 dias"
+                "liquidity": "No Vencimento",
+            },
+            # ── 3. Ganho Real Longo Prazo (IPCA+ com vencimento > 3 anos) ──
+            {
+                "type": "CRI",
+                "issuer": "Kinea Securitizadora",
+                "rate_type": "IPCA+",
+                "rate_val": 7.4,
+                "maturity": _mat(1825),
+                "min_investment": 1000.00,
+                "risk_score": 3,
+                "safety_rating": "Crédito Privado (Sem FGC)",
+                "liquidity": "Mercado Secundário",
+            },
+            {
+                "type": "CRA",
+                "issuer": "Ecoagro Securitizadora",
+                "rate_type": "IPCA+",
+                "rate_val": 7.2,
+                "maturity": _mat(1825),
+                "min_investment": 1000.00,
+                "risk_score": 3,
+                "safety_rating": "Crédito Privado (Sem FGC)",
+                "liquidity": "Mercado Secundário",
             },
             {
                 "type": "CDB",
-                "issuer": "Banco Daycoval",
-                "rate_type": "Pos-fixado",
-                "rate_val": 110.0,
-                "maturity": "2027-09-20",
+                "issuer": "BTG Pactual",
+                "rate_type": "IPCA+",
+                "rate_val": 7.1,
+                "maturity": _mat(1460),
                 "min_investment": 1000.00,
                 "risk_score": 2,
                 "safety_rating": "FGC Garantido",
-                "liquidity": "No Vencimento"
-            }
+                "liquidity": "No Vencimento",
+            },
+            {
+                "type": "Tesouro IPCA+",
+                "issuer": "Tesouro Nacional",
+                "rate_type": "IPCA+",
+                "rate_val": 6.8,
+                "maturity": _mat(2920),
+                "min_investment": 50.00,
+                "risk_score": 1,
+                "safety_rating": "Tesouro Soberano",
+                "liquidity": "D+1 (Marcação a Mercado)",
+            },
+            {
+                "type": "LCA",
+                "issuer": "Banco ABC",
+                "rate_type": "IPCA+",
+                "rate_val": 6.5,
+                "maturity": _mat(1280),
+                "min_investment": 1000.00,
+                "risk_score": 2,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "No Vencimento",
+            },
+            {
+                "type": "CDB",
+                "issuer": "Banco Fibra",
+                "rate_type": "IPCA+",
+                "rate_val": 7.9,
+                "maturity": _mat(1460),
+                "min_investment": 1000.00,
+                "risk_score": 4,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "No Vencimento",
+            },
+            # ── 4. Trava de Preço (Pré-fixado 1–5 anos) ──
+            {
+                "type": "CDB",
+                "issuer": "Banco Pine",
+                "rate_type": "Pré-fixado",
+                "rate_val": 14.1,
+                "maturity": _mat(1095),
+                "min_investment": 1000.00,
+                "risk_score": 3,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "No Vencimento",
+            },
+            {
+                "type": "CDB",
+                "issuer": "C6 Bank",
+                "rate_type": "Pré-fixado",
+                "rate_val": 13.8,
+                "maturity": _mat(910),
+                "min_investment": 100.00,
+                "risk_score": 2,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "No Vencimento",
+            },
+            {
+                "type": "Tesouro Prefixado",
+                "issuer": "Tesouro Nacional",
+                "rate_type": "Pré-fixado",
+                "rate_val": 13.4,
+                "maturity": _mat(1280),
+                "min_investment": 40.00,
+                "risk_score": 1,
+                "safety_rating": "Tesouro Soberano",
+                "liquidity": "D+1 (Marcação a Mercado)",
+            },
+            {
+                "type": "LCI",
+                "issuer": "Caixa Econômica",
+                "rate_type": "Pré-fixado",
+                "rate_val": 11.8,
+                "maturity": _mat(730),
+                "min_investment": 500.00,
+                "risk_score": 1,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "No Vencimento",
+            },
+            {
+                "type": "CDB",
+                "issuer": "Agibank",
+                "rate_type": "Pré-fixado",
+                "rate_val": 14.8,
+                "maturity": _mat(1095),
+                "min_investment": 500.00,
+                "risk_score": 4,
+                "safety_rating": "FGC Garantido",
+                "liquidity": "No Vencimento",
+            },
         ]
-        
-        # Calculate 'Score' (Simple heuristic: High Rate / Low Risk)
-        # Normalize: Rate 100% CDI = 1.0. Risk 1 = 1.0.
-        # Score = RateFactor / RiskFactor
-        
+
+        # Normalize score on a comparable % CDI / risk scale
         for opp in opportunities:
-            rate_norm = opp['rate_val']
-            # Boost exemption (LCI/LCA is worth more than equivalent CDB)
-            if opp['rate_type'] == "Isento":
-                rate_norm = rate_norm * 1.225 # Approx Income Tax adjustment
-            elif opp['rate_type'] == "Pré-fixado":
-                rate_norm = opp['rate_val'] * 8.5 # Rough conversion to % CDI scale for comparison
-                
-            opp['score'] = round(rate_norm / (opp['risk_score'] * 0.5 + 0.5), 1)
-            
-        # Sort by Score Descending
-        opportunities.sort(key=lambda x: x['score'], reverse=True)
-        
+            rate_val = float(opp["rate_val"])
+            rate_type = str(opp.get("rate_type", ""))
+            is_exempt = (
+                opp.get("type", "").upper() in _EXEMPT_PRODUCT_TYPES
+                or rate_type == "Isento"
+            )
+
+            if "IPCA" in rate_type.upper():
+                # Approximate nominal % (IPCA ~ 4.5% + real spread) scaled to % CDI
+                rate_norm = (4.5 + rate_val) * 8.5
+            elif "PRÉ" in rate_type.upper() or "PRE" in rate_type.upper():
+                rate_norm = rate_val * 8.5
+            else:
+                rate_norm = rate_val
+
+            if is_exempt:
+                rate_norm *= 1.18
+
+            opp["score"] = round(rate_norm / (opp["risk_score"] * 0.5 + 0.5), 1)
+
+        opportunities.sort(key=lambda x: x["score"], reverse=True)
         return opportunities
